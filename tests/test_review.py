@@ -460,3 +460,32 @@ def test_learnings_are_kept_by_a_person(app, world):
     app.eraser.erase(world.sid)
     with pytest.raises(Shredded):
         app.gateway.read_artifact(world.customer, "copy", draft)
+
+
+# R2-6 -- erasing one person does not rewrite everyone's text, and they can come back
+def test_single_name_words_are_flagged_not_rewritten(app, dp):
+    sid = person(app, "Priya Sharma", phone="9812300077")
+    app.eraser.erase(sid)
+    sweets = app.gateway.remember(dp, "copy", "Sharma Sweets sponsors the Diwali offer", about_no_one=True)
+    agency = app.gateway.remember(dp, "copy", "Priya from the agency sends proofs", about_no_one=True)
+    full = app.gateway.remember(dp, "copy", "Old row: Sharma, Priya", about_no_one=True)
+    assert written(app, dp, sweets).count("Sharma Sweets") and "Priya from" in written(app, dp, agency)
+    assert "Priya" not in written(app, dp, full) and "[erased]" in written(app, dp, full)
+    queue = {r["id"]: r["why"] for r in app.gateway.review_queue(dp)}
+    assert {sweets, agency} <= set(queue) and full not in queue
+
+
+def test_fresh_consent_lifts_the_block(app, dp):
+    who = [("name", "Priya Sharma"), ("phone", "9812300077")]
+    app.eraser.erase(app.vault.register(who))
+    api = create_app(app)
+    client = TestClient(api, headers={"Authorization": f"Bearer {api.state.token}"})
+    body = dict(who)
+    assert client.post("/subjects", json=body).status_code == 409
+    response = client.post("/subjects", json={**body, "fresh_consent": True})
+    assert response.status_code == 201
+    sid = response.json()["subject_id"]
+    item = app.gateway.remember(dp, "research", "Priya Sharma on 9812300077 is back", (sid,))
+    assert "[erased]" not in written(app, dp, item) and sid in written(app, dp, item)
+    assert app.db.one("SELECT subject_id FROM consents")["subject_id"] == sid
+    assert client.get("/review").json() == {"items": []}

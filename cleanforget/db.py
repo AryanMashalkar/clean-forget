@@ -58,7 +58,7 @@ class DB:
 
     def add_item(
         self, datapack, meko_id, kind, agent, subjects=(), parents=(), lesson=False, content_hash=None, weak=(),
-        unattributed=False,
+        unattributed=False, flagged=False,
     ) -> None:
         with self.connect() as conn:
             conn.execute(
@@ -66,6 +66,8 @@ class DB:
                 "VALUES (%s, %s, %s, %s, %s, %s) ON CONFLICT DO NOTHING",
                 (meko_id, datapack, kind, agent, lesson, content_hash),
             )
+            if flagged:
+                conn.execute("INSERT INTO flags VALUES (%s, %s) ON CONFLICT DO NOTHING", (datapack, meko_id))
             if unattributed:
                 conn.execute(
                     "INSERT INTO unattributed VALUES (%s, %s) ON CONFLICT DO NOTHING", (datapack, meko_id)

@@ -74,3 +74,15 @@ CREATE TABLE IF NOT EXISTS unattributed (
 );
 -- A lesson a person approved (kept in Meko); campaign drafts use only these.
 ALTER TABLE items ADD COLUMN IF NOT EXISTS approved boolean NOT NULL DEFAULT false;
+-- Keyed hashes of single words of erased names. A write holding one is let through and listed for review.
+CREATE TABLE IF NOT EXISTS erased_words (mac bytea PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS flags (
+  datapack_id text NOT NULL,
+  meko_id     text NOT NULL,
+  PRIMARY KEY (datapack_id, meko_id)
+);
+-- A person who was erased and came back of their own accord. Holds no personal data.
+CREATE TABLE IF NOT EXISTS consents (
+  subject_id text PRIMARY KEY REFERENCES subjects(id),
+  at         timestamptz NOT NULL DEFAULT now()
+);

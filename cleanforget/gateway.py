@@ -67,7 +67,7 @@ class Gateway:
             else:
                 raise MekoError("datapack_delete: the datapack is still there")
             with self.db.connect() as conn:
-                for table in ("unattributed", "reads", "weak_mentions", "item_parents", "item_subjects", "items"):
+                for table in ("flags", "unattributed", "reads", "weak_mentions", "item_parents", "item_subjects", "items"):
                     conn.execute(f"DELETE FROM {table} WHERE datapack_id = %s", (datapack,))
                 conn.execute("DELETE FROM datapacks WHERE id = %s", (datapack,))
             self._threads = {k: v for k, v in self._threads.items() if k[0] != datapack}
@@ -156,6 +156,7 @@ class Gateway:
         return safe, {
             "subjects": found, "parents": parents, "weak": weak - found,
             "unattributed": not (found or parents or about_no_one),
+            "flagged": any(map(self.vault.holds_erased_word, safe)),
         }
 
     def _inherited(self, datapack, parents) -> set[str]:
@@ -281,7 +282,8 @@ class Gateway:
             self.db.run(
                 "INSERT INTO item_subjects VALUES (%s, %s, %s) ON CONFLICT DO NOTHING", (datapack, meko_id, subject)
             )
-        self.db.run("DELETE FROM unattributed WHERE datapack_id = %s AND meko_id = %s", (datapack, meko_id))
+        for table in ("unattributed", "flags"):
+            self.db.run(f"DELETE FROM {table} WHERE datapack_id = %s AND meko_id = %s", (datapack, meko_id))
 
     # -- Meko's self-learning: what is learnt waits as a "learning" until a person keeps it ------
 
@@ -302,6 +304,17 @@ class Gateway:
             raise ValueError("not a learning that can be kept")
         self.db.run("UPDATE items SET approved = true WHERE datapack_id = %s AND meko_id = %s", (datapack, meko_id))
         return meko_id
+
+    def review_queue(self, datapack) -> list[dict]:
+        """Items a person should look at: undeclared writes, and words of an erased person's name."""
+        rows = self.db.all(
+            "SELECT meko_id, why FROM ("
+            " SELECT datapack_id, meko_id, 'written without saying whom it is about' AS why FROM unattributed"
+            " UNION ALL SELECT datapack_id, meko_id, 'holds one word of an erased name' FROM flags"
+            ") q JOIN items USING (datapack_id, meko_id) WHERE datapack_id = %s AND deleted_at IS NULL "
+            "ORDER BY meko_id, why", (datapack,)
+        )
+        return [{"id": r["meko_id"], "why": r["why"]} for r in rows]
 
     # -- reads ----------------------------------------------------------------------------------
 

@@ -63,7 +63,8 @@ class Vault:
 
     # -- subjects ------------------------------------------------------------------------------
 
-    def register(self, identifiers: list[tuple[str, str]]) -> str:
+    def register(self, identifiers: list[tuple[str, str]], fresh_consent: bool = False) -> str:
+        """fresh_consent: the person has agreed anew, so their erased identifiers may be written again."""
         if not identifiers or any(k not in pii.KINDS or not pii.valid(k, v) for k, v in identifiers):
             raise ValueError(
                 "identifiers need a known kind and a usable value: a name with a word of two letters, "
@@ -72,10 +73,17 @@ class Vault:
         # One registration at a time, so that the duplicate check and the insert cannot interleave.
         with self.db.lock(), self.db.connect() as guard:
             guard.execute("SELECT pg_advisory_xact_lock(%s)", (_REGISTER_LOCK,))
-            return self._register(identifiers)
+            return self._register(identifiers, fresh_consent)
 
-    def _register(self, identifiers) -> str:
-        banned = self._suppressed()
+    def _name_macs(self, name: str) -> list[bytes]:
+        """A full name, either way round. One word on its own is not suppressed: it is shared by too many."""
+        words = pii.words(name)
+        if len(words) < 2:
+            return []
+        return [self._mac("name", " ".join(words)), self._mac("name", " ".join(words[::-1]))]
+
+    def _register(self, identifiers, fresh_consent) -> str:
+        banned = set() if fresh_consent else self._suppressed()
         unique = [(k, v) for k, v in identifiers if k in ("phone", "email", "id")]
         if any(self._mac(k, v) in banned for k, v in unique):
             raise Suppressed("an identifier belongs to an erased person")
@@ -87,6 +95,14 @@ class Vault:
             conn.execute(
                 "INSERT INTO subjects (id, wrapped_key) VALUES (%s, %s)", (subject, _seal(self._master, key, subject))
             )
+            if fresh_consent:
+                for kind, value in identifiers:
+                    lifted = self._name_macs(value) if kind == "name" else [self._mac(kind, value)]
+                    conn.execute("DELETE FROM suppression WHERE mac = ANY(%s)", (lifted,))
+                    if kind == "name":
+                        words = [self._mac("name", p) for p in pii.name_parts(value)]
+                        conn.execute("DELETE FROM erased_words WHERE mac = ANY(%s)", (words,))
+                conn.execute("INSERT INTO consents (subject_id) VALUES (%s)", (subject,))
             for kind, value in identifiers:
                 conn.execute(
                     "INSERT INTO identifiers VALUES (%s, %s, %s)", (subject, kind, _seal(key, value.encode(), subject))
@@ -124,11 +140,14 @@ class Vault:
     def shred(self, subject: str, then=None) -> None:
         """Destroy the key and identifiers. then(conn) runs in the same transaction."""
         identifiers = [(k, v) for _, k, v in self.live(subject)]
-        macs = [self._mac(k, v) for k, v in identifiers]
-        macs += [self._mac("name", p) for k, v in identifiers if k == "name" for p in pii.name_parts(v)]
+        macs = [self._mac(k, v) for k, v in identifiers if k != "name"]
+        macs += [m for k, v in identifiers if k == "name" for m in self._name_macs(v)]
+        words = [self._mac("name", p) for k, v in identifiers if k == "name" for p in pii.name_parts(v)]
         with self.db.connect() as conn:
             for mac in macs if self.suppression else []:
                 conn.execute("INSERT INTO suppression VALUES (%s) ON CONFLICT DO NOTHING", (mac,))
+            for mac in words if self.suppression else []:
+                conn.execute("INSERT INTO erased_words VALUES (%s) ON CONFLICT DO NOTHING", (mac,))
             conn.execute("DELETE FROM identifiers WHERE subject_id = %s", (subject,))
             conn.execute(
                 "UPDATE subjects SET wrapped_key = NULL, status = 'erased', erased_at = now() WHERE id = %s",
@@ -166,6 +185,11 @@ class Vault:
                 out += [text[last:start], "[erased]"]
                 last = end
         return "".join(out) + text[last:]
+
+    def holds_erased_word(self, text: str) -> bool:
+        """Whether text holds one word of an erased person's name (which may well be someone else)."""
+        banned = {bytes(r["mac"]) for r in self.db.all("SELECT mac FROM erased_words")}
+        return any(self._mac("name", w) in banned for w in pii.words(pii.TOKEN.sub(" ", text))) if banned else False
 
     # -- envelopes ------------------------------------------------------------------------------
 

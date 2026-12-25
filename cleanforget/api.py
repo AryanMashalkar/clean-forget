@@ -22,6 +22,7 @@ class SubjectIn(BaseModel):
     email: str | None = None
     address: str | None = None
     id: str | None = None
+    fresh_consent: bool = False
 
 
 class About(BaseModel):
@@ -110,7 +111,8 @@ def create_app(services: App | None = None) -> FastAPI:
 
     @api.post("/subjects", status_code=201, dependencies=private)
     def register(body: SubjectIn):
-        return {"subject_id": svc.vault.register([(k, v) for k, v in body.model_dump().items() if v])}
+        identifiers = [(k, v) for k, v in body.model_dump(exclude={"fresh_consent"}).items() if v]
+        return {"subject_id": svc.vault.register(identifiers, body.fresh_consent)}
 
     @api.post("/memories", status_code=201, dependencies=private)
     def remember(body: MemoryIn):
@@ -124,6 +126,10 @@ def create_app(services: App | None = None) -> FastAPI:
     def attribute(item_id: str, body: AttributionIn):
         gw.attribute(customer(), "copy", item_id, body.subjects, body.about_no_one)
         return {"id": item_id}
+
+    @api.get("/review", dependencies=private)
+    def review():
+        return {"items": gw.review_queue(customer())}
 
     @api.get("/learnings", dependencies=private)
     def learnings():
