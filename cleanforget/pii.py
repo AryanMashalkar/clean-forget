@@ -11,6 +11,8 @@ _CONFUSABLES = str.maketrans("АВЕКМНОРСТХаеорсухіІ", "ABEKMH
 TOKEN = re.compile(r"\[(s_[0-9a-f]{12}):[a-z]+\]")
 EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 _OBFUSCATED_EMAIL = re.compile(r"[\w.+-]+\s*[\[(]\s*at\s*[\])]\s*[\w-]+", re.I)
+# "P r i y a" or "P.r.i.y.a": single letters kept apart to dodge matching.
+_SPACED = re.compile(r"(?<![^\W_])(?:[^\W\d_][\s.\-_*]+){2,}[^\W\d_](?![^\W_])")
 _DATE = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
 _LONG_NUMBER = re.compile(r"\d(?:[\s\-.()/_*]{0,2}\d){7,}")
 _PAN = re.compile(r"\b[A-Z]{5}\d{4}[A-Z]\b", re.I)
@@ -96,4 +98,9 @@ def leak_reasons(redacted: str, identifiers: list[tuple[str, str]]) -> list[str]
     squeezed = compact(text)
     if any(len(compact(v)) >= 6 and compact(v) in squeezed for _, v in identifiers):
         reasons.append("disguised known identifier")
+    else:
+        joined = _SPACED.sub(lambda m: compact(m[0]), text)
+        names = [p for k, v in identifiers if k == "name" for p in words(v) if len(p) >= 3]
+        if joined != text and any(matcher("part", p).search(joined) for p in names):
+            reasons.append("disguised known name")
     return reasons

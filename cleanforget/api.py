@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 from .app import App
 from .gateway import LeakError, NotActive
 from .meko import MekoError
-from .vault import Suppressed, _key_file
+from .vault import Shredded, Suppressed, _key_file
 
 Text = Field(min_length=1, max_length=20_000)
 
@@ -78,7 +78,7 @@ def create_app(services: App | None = None) -> FastAPI:
 
     api = FastAPI(title="Clean Forget", version="1.0", description=__doc__)
     api.state.token = token
-    for error, status in ((LeakError, 422), (NotActive, 409), (Suppressed, 409), (ValueError, 400), (MekoError, 502)):
+    for error, status in ((LeakError, 422), (NotActive, 409), (Suppressed, 409), (Shredded, 410), (ValueError, 400), (MekoError, 502)):
         api.add_exception_handler(
             error, lambda request, exc, status=status: JSONResponse({"detail": str(exc)}, status)
         )

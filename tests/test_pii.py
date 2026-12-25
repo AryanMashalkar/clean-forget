@@ -37,6 +37,8 @@ def test_variants_become_tokens(app, sid, text):
     "text",
     [
         "R a v i k a n t  M o h a r i l called",
+        "R a v i k a n t called",
+        "M.o.h.a.r.i.l called",
         "new number 9988776655",
         "Aadhaar 1234 5678 9012",
         "PAN ABCDE1234F",

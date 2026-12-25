@@ -2,6 +2,7 @@
 
 import base64
 import json
+import os
 import time
 from pathlib import Path
 
@@ -12,7 +13,7 @@ from cleanforget.demo import identifiers
 from cleanforget.gateway import NotActive
 from cleanforget.vault import Shredded
 
-MEKO_DATA = Path("/home/user/mekohome/.meko")
+MEKO_DATA = Path(os.environ.get("MEKO_DATA_DIR", "/home/user/mekohome/.meko"))
 
 
 def held(app, datapack):

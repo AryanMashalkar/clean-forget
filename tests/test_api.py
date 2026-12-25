@@ -15,6 +15,8 @@ def test_api_flow_and_auth(app, people):
     client.headers["Authorization"] = f"Bearer {api.state.token}"
 
     sid = client.post("/subjects", json=person).json()["subject_id"]
+    draft = client.post("/artifacts", json={"text": "offer", "subjects": [sid]}).json()["id"]
+    assert client.get(f"/artifacts/{draft}").json()["text"] == "offer"
     note = client.post("/memories", json={"text": f"{person['name']} likes evenings", "subjects": [sid]}).json()["id"]
     turn = {"input": f"I am {person['name']}", "output": "Noted", "reasoning": "preference", "plan": ["save it"]}
     assert client.post("/conversations", json={"turns": [turn], "subjects": [sid]}).status_code == 201
@@ -31,6 +33,7 @@ def test_api_flow_and_auth(app, people):
     assert len(client.get(f"/subjects/{sid}/items").json()) >= 3
     report = client.post("/erasures", json={"identifier": person["phone"]}).json()
     assert report["status"] == "complete", report
+    assert client.get(f"/artifacts/{draft}").status_code == 410
     assert client.get(f"/erasures/{sid}").json()["hash"] == report["hash"]
     assert client.get("/reports/verify").json()["valid"]
     assert client.post("/erasures", json={"identifier": person["phone"]}).status_code == 404
