@@ -106,9 +106,10 @@ class Gateway:
             raise LeakError("refused: holds something shaped like a token that was never issued")
         claim = claim if claim is not None else (set(scope) or pii.named(text, live) or None)
         weak: set[str] = set()
+        preferred = set(scope) or claim or set()
         order = {"email": 0, "phone": 1, "address": 2, "id": 3, "name": 4}
-        # Subjects in scope win when two people share a value; longer values go first.
-        for subject, kind, value in sorted(live, key=lambda r: (order[r[1]], -len(r[2]), r[0] not in scope)):
+        # Declared subjects win when two people share a value; longer values go first.
+        for subject, kind, value in sorted(live, key=lambda r: (order[r[1]], -len(r[2]), r[0] not in preferred)):
             if kind == "name" and len(pii.words(value)) < 2:
                 continue  # one word only: treated as a part below
             owners = {s for s, k, v in live if k == kind and pii.compact(v) == pii.compact(value)}
@@ -118,8 +119,8 @@ class Gateway:
                     weak |= owners if count else set()
                 continue
             replaced, count = pii.replace(pii.matcher(kind, value), f"[{subject}:{kind}]", text)
-            if count and len(owners) > 1 and subject not in scope:
-                if not owners & set(scope):
+            if count and len(owners) > 1 and subject not in preferred:
+                if not owners & preferred:
                     raise LeakError("ambiguous identifier: name the subject")
                 continue
             text = replaced

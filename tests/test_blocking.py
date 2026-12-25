@@ -250,3 +250,13 @@ def test_cross_datapack_chain_and_shared_address(app, dp):
 def test_plain_sentences_are_not_emails(app):
     for text in ("Look at the dot in the corner", "Shop at example.com today"):
         assert app.gateway.redact(text)[0] == text
+
+
+def test_shared_address_in_a_note_derived_from_one_of_them(app, dp):
+    a = person(app, "Asha Verma", address="14 Lake View Road")
+    b = person(app, "Rohan Verma", address="14 Lake View Road")
+    note = app.gateway.remember(dp, "research", "Rohan Verma asked for cover", (b,))
+    talk = app.gateway.converse(dp, "research", [{"input": "ship to 14 Lake View Rd", "output": "ok"}], parents=(note,))
+    assert a not in held(app, dp)[talk].text and b in held(app, dp)[talk].text
+    app.eraser.erase(a)
+    assert {note, talk} <= set(held(app, dp))

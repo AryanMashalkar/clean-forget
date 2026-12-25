@@ -554,19 +554,18 @@ class Eraser:
             "INSERT INTO item_subjects SELECT datapack_id, meko_id, %s FROM items WHERE datapack_id = %s "
             "AND meko_id = %s ON CONFLICT DO NOTHING", (subject, datapack, item)
         )
-        derived = []
-        for pack in self.db.datapacks():
-            ids = self.db.descendants_of(pack, subject)
-            self.vault.destroy_artifact_keys(pack, ids)
-            derived += [
-                {"datapack": pack, "store": r["kind"], "id": r["meko_id"],
-                 "why": "made from an item deleted at review"}
-                for r in self.db.all(
-                    "SELECT meko_id, kind FROM items WHERE datapack_id = %s AND meko_id = ANY(%s) "
-                    "AND deleted_at IS NULL AND kind <> 'artifact' AND NOT is_lesson", (pack, list(ids))
-                )
-            ]
-        return derived
+        made = self.db.all(  # from this item only, in any datapack
+            "WITH RECURSIVE tree(id) AS (SELECT %(i)s::text UNION SELECT p.meko_id FROM item_parents p "
+            "JOIN tree t ON p.parent_id = t.id) SELECT datapack_id, meko_id, kind, deleted_at, is_lesson "
+            "FROM items WHERE meko_id <> %(i)s AND meko_id IN (SELECT id FROM tree)", {"i": item}
+        )
+        for row in made:
+            self.vault.destroy_artifact_keys(row["datapack_id"], [row["meko_id"]])
+        return [
+            {"datapack": row["datapack_id"], "store": row["kind"], "id": row["meko_id"],
+             "why": "made from an item deleted at review"}
+            for row in made if row["kind"] != "artifact" and not row["deleted_at"] and not row["is_lesson"]
+        ]
 
     def _file_report(self, subject: str) -> None:
         """Keep a copy of the report in Meko, once."""
