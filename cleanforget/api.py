@@ -27,6 +27,7 @@ class SubjectIn(BaseModel):
 class About(BaseModel):
     subjects: list[str] = []
     parents: list[str] = []
+    about_no_one: bool = False
 
 
 class MemoryIn(About):
@@ -51,6 +52,11 @@ class ConversationIn(About):
 class DocumentIn(About):
     text: str = Text
     agent: str = "research"
+
+
+class AttributionIn(BaseModel):
+    subjects: list[str] = []
+    about_no_one: bool = False
 
 
 class SearchIn(BaseModel):
@@ -108,24 +114,29 @@ def create_app(services: App | None = None) -> FastAPI:
 
     @api.post("/memories", status_code=201, dependencies=private)
     def remember(body: MemoryIn):
-        return {"id": gw.remember(customer(), body.agent, body.text, body.subjects, body.parents, body.lesson)}
+        return {"id": gw.remember(customer(), body.agent, body.text, body.subjects, body.parents, body.lesson, body.about_no_one)}
 
     @api.post("/memories/{item_id}/promote", dependencies=private)
     def promote(item_id: str):
         return {"id": gw.promote(customer(), "copy", item_id)}
 
+    @api.post("/items/{item_id}/attribute", dependencies=private)
+    def attribute(item_id: str, body: AttributionIn):
+        gw.attribute(customer(), "copy", item_id, body.subjects, body.about_no_one)
+        return {"id": item_id}
+
     @api.post("/conversations", status_code=201, dependencies=private)
     def converse(body: ConversationIn):
         turns = [t.model_dump() for t in body.turns]
-        return {"id": gw.converse(customer(), body.agent, turns, body.subjects, body.parents, body.title)}
+        return {"id": gw.converse(customer(), body.agent, turns, body.subjects, body.parents, body.title, body.about_no_one)}
 
     @api.post("/knowledge", status_code=201, dependencies=private)
     def knowledge(body: DocumentIn):
-        return {"id": gw.add_knowledge(customer(), body.agent, body.text, body.subjects, body.parents)}
+        return {"id": gw.add_knowledge(customer(), body.agent, body.text, body.subjects, body.parents, body.about_no_one)}
 
     @api.post("/artifacts", status_code=201, dependencies=private)
     def artifact(body: DocumentIn):
-        return {"id": gw.add_artifact(customer(), body.agent, body.text, body.subjects, body.parents)}
+        return {"id": gw.add_artifact(customer(), body.agent, body.text, body.subjects, body.parents, body.about_no_one)}
 
     @api.get("/artifacts/{item_id}", dependencies=private)
     def read_artifact(item_id: str):

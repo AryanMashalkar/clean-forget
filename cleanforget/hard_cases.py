@@ -52,7 +52,7 @@ NOT_ABOUT_THEM = [
 ]
 
 
-def _case(folder: Path, identifiers, how: str, text: str) -> tuple[str, str]:
+def _case(folder: Path, identifiers, how: str, text: str, declared: bool) -> tuple[str, str]:
     """Write one item, erase the person, say what became of the item and what the report claimed."""
     app = App(Config(database_url=fresh_url(Config().database_url, "hard"), secrets_dir=folder))
     datapack = app.gateway.create_datapack("customer")
@@ -62,7 +62,7 @@ def _case(folder: Path, identifiers, how: str, text: str) -> tuple[str, str]:
         item = None
         try:
             if how == "gateway":
-                item = app.gateway.remember(datapack, "copy", text)
+                item = app.gateway.remember(datapack, "copy", text, about_no_one=declared)
             elif how == "raw":
                 item = app.meko.call(
                     "memory_add", datapack_id=datapack, agent_id="rogue",
@@ -103,28 +103,42 @@ def _case(folder: Path, identifiers, how: str, text: str) -> tuple[str, str]:
 def run_cases() -> list[str]:
     """The Markdown section for RESULTS.md."""
 
-    def run(identifiers, how, text):
+    def run(identifiers, how, text, declared=False):
         with tempfile.TemporaryDirectory() as folder:
-            return _case(Path(folder), identifiers, how, text)
+            return _case(Path(folder), identifiers, how, text, declared)
 
-    about = [(label, *run(who, how, text)) for label, who, how, text in ABOUT_THEM]
-    others = [(label, *run(who, "gateway", text)) for label, who, text in NOT_ABOUT_THEM]
-    count = lambda rows, outcome: sum(o.startswith(outcome) for _, o, _ in rows)  # noqa: E731
+    about = [
+        (label, *run(who, how, text), *(run(who, how, text, True) if how == "gateway" else ("same", "same")))
+        for label, who, how, text in ABOUT_THEM
+    ]
+    others = [(label, *run(who, "gateway", text, True)) for label, who, text in NOT_ABOUT_THEM]
+    count = lambda rows, outcome, col=1: sum(r[col].startswith(outcome) for r in rows)  # noqa: E731
+
+    def tally(col):
+        rows = [r if r[col] != "same" else (*r[:3], r[1], r[2]) for r in about]
+        return (
+            f"{count(rows, 'removed', col)} removed, {count(rows, 'kept', col)} kept but not passed off as "
+            f"complete, {count(rows, 'refused', col)} refused at write, **{count(rows, 'MISSED', col)} missed**"
+        )
+
     return [
         "## Hard cases: no subject or parent given",
         "",
-        "Each case: one person, one extra item written without saying whom it is about, then erasure. "
-        "`MISSED` means the item is still readable and the report said `complete`. Written by the detector's "
-        "author (some from an independent review), so not an independent test set.",
+        "Each case: one person, one extra item written without naming a subject or parent, then erasure. "
+        "Two writers: one says nothing (the item is listed as undeclared, so the report cannot say "
+        "`complete`), one wrongly declares it `about_no_one` (which the report believes, leaving only the "
+        "detector and the semantic sweep). `MISSED` means still readable and the report said `complete`. "
+        "Written by the detector's author (some from an independent review), so not an independent test set.",
         "",
-        "| About the erased person | What happened to it | Report |",
-        "| --- | --- | --- |",
-        *[f"| {a} | {b} | {c} |" for a, b, c in about],
+        "| About the erased person | Says nothing | Report | Declares about no one | Report |",
+        "| --- | --- | --- | --- | --- |",
+        *["| " + " | ".join(row) + " |" for row in about],
         "",
-        f"Of {len(about)}: {count(about, 'removed')} removed, {count(about, 'kept')} kept but not passed off as "
-        f"complete, {count(about, 'refused')} refused at write, **{count(about, 'MISSED')} missed**.",
+        f"Of {len(about)}, writer says nothing: {tally(1)}.",
         "",
-        "| Not about them (should survive) | What happened to it | Report |",
+        f"Of {len(about)}, writer wrongly declares about no one: {tally(3)}.",
+        "",
+        "| Not about them (declared about no one; should survive) | What happened to it | Report |",
         "| --- | --- | --- |",
         *[f"| {a} | {b.replace('MISSED', 'survived')} | {c} |" for a, b, c in others],
         "",

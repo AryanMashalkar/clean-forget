@@ -57,7 +57,8 @@ class DB:
         return [r["id"] for r in rows]
 
     def add_item(
-        self, datapack, meko_id, kind, agent, subjects=(), parents=(), lesson=False, content_hash=None, weak=()
+        self, datapack, meko_id, kind, agent, subjects=(), parents=(), lesson=False, content_hash=None, weak=(),
+        unattributed=False,
     ) -> None:
         with self.connect() as conn:
             conn.execute(
@@ -65,6 +66,10 @@ class DB:
                 "VALUES (%s, %s, %s, %s, %s, %s) ON CONFLICT DO NOTHING",
                 (meko_id, datapack, kind, agent, lesson, content_hash),
             )
+            if unattributed:
+                conn.execute(
+                    "INSERT INTO unattributed VALUES (%s, %s) ON CONFLICT DO NOTHING", (datapack, meko_id)
+                )
             for table, column, values in (
                 ("item_parents", "parent_id", parents),
                 ("item_subjects", "subject_id", subjects),

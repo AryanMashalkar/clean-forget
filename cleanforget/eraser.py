@@ -15,13 +15,16 @@ from .gateway import Gateway, LeakError, NotActive
 from .meko import MekoGone, Record
 
 GENESIS = "0" * 64
+# Cosine similarity (Meko's embedder) from which an item reads enough like an erased one to need a look.
+NEAR = 0.55
 LIMITATIONS = [
     "Backups, PostgreSQL WAL, filesystem free space (including SQLite free pages in Meko) and any "
     "LLM provider logs are not covered; this report does not claim their deletion.",
     "Keyed hashes of the erased identifiers are kept (unless CF_SUPPRESSION=off) to stop re-ingestion. "
     "This is pseudonymous data: whoever holds the hashes and their key can test or brute-force phone numbers.",
-    "'complete' means: nothing linked by lineage or token, or matching a registered identifier or name "
-    "word, was found. Personal facts written with none of these (a paraphrase, a nickname, a misspelt "
+    "'complete' means: nothing linked by lineage or token, matching a registered identifier or name word, "
+    "or close in meaning to erased text was found, and every item's writer said whom it is about. A writer "
+    "who says 'about no one', or names the wrong subjects, is believed. Personal facts written with none of these (a paraphrase, a nickname, a misspelt "
     "name) cannot be detected.",
     "'exposure' lists what agents were handed through the gateway or what Meko's call log names (memory "
     "searches, kept 90 days). Reads made straight against Meko's other tools, and what an agent did with "
@@ -61,7 +64,7 @@ class Eraser:
     def _load(self, subject: str) -> dict:
         row = self.db.one("SELECT state FROM journal WHERE subject_id = %s", (subject,))
         return row["state"] if row else {
-            "report_id": str(uuid.uuid4()), "found": {}, "exposure": {}, "history": [], "prints": [], "lessons": {}, "queries": 0,
+            "report_id": str(uuid.uuid4()), "found": {}, "exposure": {}, "near": {}, "history": [], "prints": [], "lessons": {}, "queries": 0,
         }
 
     def _save(self, subject: str, state: dict) -> None:
@@ -184,6 +187,53 @@ class Eraser:
                     if note not in state["history"]:
                         state["history"].append(note)
         state["prints"] = sorted(prints - boilerplate)
+        for datapack, found in records.items():
+            self._sweep(datapack, subject, identifiers, found, state)
+
+    def _sweep(self, datapack, subject, identifiers, records, state) -> None:
+        """Semantic sweep, before anything is deleted: search Meko with the wording of the person's own
+        items, and note what reads much like it. Only ids are kept, so a retry still has them."""
+        direct = {
+            r["meko_id"]
+            for r in self.db.all(
+                "SELECT meko_id FROM item_subjects WHERE datapack_id = %s AND subject_id = %s", (datapack, subject)
+            )
+        }
+        everyone_else = [r["id"] for r in self.db.all("SELECT id FROM subjects WHERE id <> %s", (subject,))]
+        others = self.db.descendants_of(datapack, *everyone_else)
+        found = {e["id"] for e in state["found"].values() if e["datapack"] == datapack}
+        mine = [r for r in records if r.id in found and (
+            r.id in direct or subject in r.text or _strength(r, identifiers) == "strong"
+        )]
+        texts = set()
+        for text in (s for r in mine for s in r.human):
+            text = pii.TOKEN.sub(" ", text)
+            for kind, value in identifiers:
+                parts = pii.name_parts(value) if kind == "name" else []
+                for k, v in [(kind, value), *(("part", p) for p in parts)]:
+                    text = pii.matcher(k, v).sub(" ", text)
+            if len(pii.words(text)) >= 5:
+                texts.add(text[:1000])
+        # Their own notes go, and what is recorded as derived from other people is about those people.
+        # Lessons are compared all the same: they stay, and are where a paraphrase would hide.
+        lessons = self._lessons(datapack)
+        skip = (found | others) - lessons
+        conversation = uuid.uuid4().hex
+        near = state.setdefault("near", {})
+        for text in texts:
+            for tool, extra in (("memory_search", {"agent_id": "eraser"}), ("knowledgebase_search", {})):
+                hits = self.meko.call(
+                    tool, unrecorded=True, datapack_id=datapack, conversation_id=conversation, query=text, **extra
+                ).get("results") or []
+                for hit in hits:
+                    if tool == "memory_search":
+                        item, score = hit["id"], hit.get("raw_similarity_score", hit.get("score", 0))
+                    else:
+                        promoted = (hit.get("metadata_filters") or {}).get("memory_id")
+                        item, score = promoted or hit["document_id"], 1 - hit.get("distance", 1)
+                    if score >= NEAR and item not in skip:
+                        key = f"{datapack}/{item}"
+                        near[key] = max(round(score, 3), near.get(key, 0))
 
     def _exposure(self, datapack, state) -> None:
         """Which agents were handed one of the found items: from Meko's call log and the gateway's own."""
@@ -242,6 +292,10 @@ class Eraser:
                 (datapack, subject),
             )
         }
+        undeclared = {
+            r["meko_id"]
+            for r in self.db.all("SELECT meko_id FROM unattributed WHERE datapack_id = %s", (datapack,))
+        }
         left, review = [], []
         for record in self.meko.records(datapack):
             if record.sha256 in own:
@@ -257,6 +311,11 @@ class Eraser:
                 review.append({**entry, "why": "not in lineage: written around the gateway, or a write that failed"})
             elif record.id in mentioned or (strength == "weak" and record.store != "artifact"):
                 review.append({**entry, "why": "holds one word of the name: may be about them, or not"})
+            elif f"{datapack}/{record.id}" in state.get("near", {}):
+                score = state["near"][f"{datapack}/{record.id}"]
+                review.append({**entry, "why": f"reads much like erased text (similarity {score})"})
+            elif record.id in undeclared:
+                review.append({**entry, "why": "written without saying whom it is about"})
         return left, review
 
     def _keep_lesson(self, datapack, subject, record, identifiers, records, state) -> bool:

@@ -67,7 +67,7 @@ class Gateway:
             else:
                 raise MekoError("datapack_delete: the datapack is still there")
             with self.db.connect() as conn:
-                for table in ("reads", "weak_mentions", "item_parents", "item_subjects", "items"):
+                for table in ("unattributed", "reads", "weak_mentions", "item_parents", "item_subjects", "items"):
                     conn.execute(f"DELETE FROM {table} WHERE datapack_id = %s", (datapack,))
                 conn.execute("DELETE FROM datapacks WHERE id = %s", (datapack,))
             self._threads = {k: v for k, v in self._threads.items() if k[0] != datapack}
@@ -142,8 +142,9 @@ class Gateway:
         if len(rows) != len(set(parents)):
             raise ValueError("unknown or deleted parent item")
 
-    def _prepare(self, datapack, texts, subjects, parents=()) -> tuple[list[str], dict]:
-        """Redact texts. Also returns what to record: direct subjects, parents and weak mentions."""
+    def _prepare(self, datapack, texts, subjects, parents=(), about_no_one=False) -> tuple[list[str], dict]:
+        """Redact texts. Also returns what to record: direct subjects, parents, weak mentions, and whether
+        nobody said whom it is about (no subject named or recognised, no parent, no "about no one")."""
         self._require_parents(datapack, parents)
         live, found, weak, safe = self.vault.live(), set(subjects), set(), []
         for text in texts:
@@ -152,7 +153,10 @@ class Gateway:
             found |= mentioned
             weak |= maybe
         self._require_active(found | self._inherited(datapack, parents))
-        return safe, {"subjects": found, "parents": parents, "weak": weak - found}
+        return safe, {
+            "subjects": found, "parents": parents, "weak": weak - found,
+            "unattributed": not (found or parents or about_no_one),
+        }
 
     def _inherited(self, datapack, parents) -> set[str]:
         """Subjects a child of these parents would carry. Finished erasures no longer pass down."""
@@ -175,8 +179,8 @@ class Gateway:
     # -- writes ---------------------------------------------------------------------------------
 
     @_locked
-    def remember(self, datapack, agent, text, subjects=(), parents=(), lesson=False) -> str:
-        (safe,), about = self._prepare(datapack, [text], subjects, parents)
+    def remember(self, datapack, agent, text, subjects=(), parents=(), lesson=False, about_no_one=False) -> str:
+        (safe,), about = self._prepare(datapack, [text], subjects, parents, about_no_one)
         reply = self.meko.call(
             "memory_add", datapack_id=datapack, agent_id=agent,
             conversation_id=self.thread(datapack, agent), text=safe,
@@ -198,12 +202,12 @@ class Gateway:
         return meko_id
 
     @_locked
-    def converse(self, datapack, agent, turns, subjects=(), parents=(), title="conversation") -> str:
+    def converse(self, datapack, agent, turns, subjects=(), parents=(), title="conversation", about_no_one=False) -> str:
         """Store a conversation. Each turn: {input, output, reasoning?, plan?} (the decision trace)."""
         texts = [title]
         for t in turns:
             texts += [t["input"], t["output"], t.get("reasoning", ""), *t.get("plan", [])]
-        safe, about = self._prepare(datapack, texts, subjects, parents)
+        safe, about = self._prepare(datapack, texts, subjects, parents, about_no_one)
         it = iter(safe)
         conversation = self.meko.call("conversation_create", datapack_id=datapack, agent_id=agent, title=next(it))["id"]
         # Recorded first, so that a failure part-way still leaves it in the lineage.
@@ -222,8 +226,8 @@ class Gateway:
         return conversation
 
     @_locked
-    def add_knowledge(self, datapack, agent, text, subjects=(), parents=()) -> str:
-        (safe,), about = self._prepare(datapack, [text], subjects, parents)
+    def add_knowledge(self, datapack, agent, text, subjects=(), parents=(), about_no_one=False) -> str:
+        (safe,), about = self._prepare(datapack, [text], subjects, parents, about_no_one)
         with tempfile.TemporaryDirectory() as folder:
             # Letters only: Meko puts the file name in the text, and digits would look like a phone number.
             path = Path(folder) / f"note-{uuid.uuid4().hex.translate(_LETTERS)}.md"
@@ -233,9 +237,9 @@ class Gateway:
         return document
 
     @_locked
-    def add_artifact(self, datapack, agent, text, subjects=(), parents=()) -> str:
+    def add_artifact(self, datapack, agent, text, subjects=(), parents=(), about_no_one=False) -> str:
         """Meko cannot delete artifacts, so one about people is stored encrypted under their keys."""
-        (safe,), about = self._prepare(datapack, [text], subjects, parents)
+        (safe,), about = self._prepare(datapack, [text], subjects, parents, about_no_one)
         # Linked directly to everyone it is encrypted for, which is what read_artifact looks up.
         found = about["subjects"] = about["subjects"] | self._inherited(datapack, parents)
         data = safe.encode()
@@ -265,6 +269,19 @@ class Gateway:
         )
         body = base64.b64decode(data[len(ARTIFACT_MAGIC):])
         return self.vault.decrypt_for([r["subject_id"] for r in subjects], body).decode()
+
+    @_locked
+    def attribute(self, datapack, agent, meko_id, subjects=(), about_no_one=False) -> None:
+        """A reviewer says whom an item is about, after the fact."""
+        if bool(subjects) == about_no_one:
+            raise ValueError("name the subjects, or say it is about no one, not both")
+        self._require_parents(datapack, [meko_id])
+        self._require_active(set(subjects))
+        for subject in subjects:
+            self.db.run(
+                "INSERT INTO item_subjects VALUES (%s, %s, %s) ON CONFLICT DO NOTHING", (datapack, meko_id, subject)
+            )
+        self.db.run("DELETE FROM unattributed WHERE datapack_id = %s AND meko_id = %s", (datapack, meko_id))
 
     # -- reads ----------------------------------------------------------------------------------
 

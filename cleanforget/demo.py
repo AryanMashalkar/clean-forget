@@ -31,7 +31,7 @@ def main() -> None:
     app = App(Config(database_url=fresh_url(Config().database_url, "demo")))
     customer, brand = app.gateway.create_datapack("customer"), app.gateway.create_datapack("brand")
     team = app.team(customer, brand)
-    app.gateway.add_knowledge(brand, "research", BRAND)
+    app.gateway.add_knowledge(brand, "research", BRAND, about_no_one=True)
     rng = random.Random(secrets.randbits(64))
     people = [fake_customer(rng) for _ in range(4)]
     subjects = [app.vault.register(identifiers(p)) for p in people]

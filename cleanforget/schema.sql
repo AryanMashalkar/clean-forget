@@ -66,3 +66,9 @@ CREATE TABLE IF NOT EXISTS reads (
   agent_id    text NOT NULL,
   at          timestamptz NOT NULL DEFAULT now()
 );
+-- Written with no subject, no parent and no "about no one": no report can be complete while one stands.
+CREATE TABLE IF NOT EXISTS unattributed (
+  datapack_id text NOT NULL,
+  meko_id     text NOT NULL,
+  PRIMARY KEY (datapack_id, meko_id)
+);

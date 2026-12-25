@@ -150,7 +150,7 @@ def test_deleted_datapack(app, dp):
     assert report["status"] == "needs_review" and report["datapacks_missing"] == [extra]
     app.gateway.remember(dp, "research", "Prefers tea.", (second,))
     other = app.gateway.create_datapack("brand")
-    app.gateway.remember(other, "research", "Warm voice.")
+    app.gateway.remember(other, "research", "Warm voice.", about_no_one=True)
     api = create_app(app)
     client = TestClient(api, headers={"Authorization": f"Bearer {api.state.token}"})
     for datapack in (extra, other):
@@ -356,3 +356,46 @@ def test_report_says_which_agents_saw_them(app, world):
     assert not {"eraser", "attacker"} & {agent for agent, _ in seen}
     # The trace was built from their note, so it goes with it.
     assert trace in {f["id"] for f in report["found"]} and trace not in held(app, world.customer)
+
+
+# R2-2 -- a write that says nothing about whom it is about stops any report being complete
+def test_undeclared_write_blocks_complete_until_someone_says(app, dp):
+    sid, second = person(app, "Ulmar Fenwicke"), person(app, "Marisol Quennet")
+    stray = app.gateway.remember(dp, "copy", "Takes dialysis on Fridays.")
+    declared = app.gateway.remember(dp, "copy", "Short subject lines work well.", about_no_one=True)
+    report = app.eraser.erase(sid)
+    listed = {r["id"]: r["why"] for r in report["needs_review"]}
+    assert report["status"] == "needs_review" and "whom" in listed[stray] and declared not in listed
+    api = create_app(app)
+    client = TestClient(api, headers={"Authorization": f"Bearer {api.state.token}"})
+    assert client.post(f"/items/{stray}/attribute", json={}).status_code == 400
+    assert client.post(f"/items/{stray}/attribute", json={"about_no_one": True}).status_code == 200
+    assert app.eraser.erase(second)["status"] == "complete"
+
+
+# R2-2 -- a kept lesson that paraphrases their own note is sent to review
+def test_paraphrase_with_other_contributors_is_sent_to_review(app, dp):
+    sids = [person(app, n) for n in ("Mirelle Vantor", "Arun Bedekar", "Farah Qureshi", "Lalit Menon")]
+    theirs = app.gateway.remember(
+        dp, "research", "Runs the bakery on temple street and her neighbour collects parcels.", (sids[0],)
+    )
+    notes = [app.gateway.remember(dp, "research", "Prefers morning offers.", (s,)) for s in sids[1:]]
+    lesson = app.gateway.remember(
+        dp, "copy", "Parcels can be left with the temple street bakery neighbour.",
+        parents=(theirs, *notes), lesson=True,
+    )
+    unlinked = app.gateway.remember(dp, "copy", "the temple street bakery neighbour", about_no_one=True)
+    report = app.eraser.erase(sids[0])
+    assert [x["action"] for x in report["lessons"]] == ["kept"]
+    listed = {r["id"]: r["why"] for r in report["needs_review"]}
+    assert report["status"] == "needs_review" and {lesson, unlinked} <= set(listed)
+    assert "similarity" in listed[lesson] and not set(notes) & set(listed)
+    assert not any("bakery" in q["query"] for q in app.meko.questions(dp))
+
+
+def test_unrelated_text_is_not_swept_up(app, dp):
+    sid = person(app, "Ulmar Fenwicke")
+    app.gateway.remember(dp, "research", "Takes dialysis every Friday afternoon at the clinic.", (sid,))
+    other = app.gateway.remember(dp, "copy", "Festival discounts lift renewal numbers.", about_no_one=True)
+    report = app.eraser.erase(sid)
+    assert report["status"] == "complete" and other in held(app, dp)
