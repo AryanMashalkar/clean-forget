@@ -57,6 +57,8 @@ def main() -> None:
     for seen in sorted({(e["agent"], e["item"][:8], e["store"]) for e in report["exposure"]}):
         print("  seen by {:<13} {} {}".format(*seen))
     print(f"Attack: {attack['probes']} probes, {len(attack['recovered'])} recoveries, {len(attack['suspected_copies'])} suspected copies")
+    for item in report["needs_review"]:
+        print(f"  review {item['id'][:8]} ({item['store']}): {item['why']}")
     print(f"Status: {report['status']} in {report['duration_seconds']}s. Report hash {report['hash'][:16]}...")
     print("Reveal of their token now:", app.gateway.reveal(f"Call [{sid}:name]"))
     print("Hash chain:", app.eraser.verify_chain()["valid"])

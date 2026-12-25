@@ -6,14 +6,75 @@ or crypto-shreds it, keeps the lesson that is not about them, attacks itself to 
 writes a hash-chained erasure report. Backend only. It is an engineering control, not legal advice or a
 certification of compliance.
 
+## What you get (30 seconds)
+
+`make demo`, on synthetic customers (ids shortened; they differ each run):
+
+```
+Customer asks to be erased...
+  memory       00942ff7  deleted                found by lineage+token
+  promoted     94efbb85  kept (lesson)          found by lineage
+  conversation f833433f  deleted                found by lineage
+  conversation b20fb4ab  deleted                found by lineage+token
+  knowledge    b269b68c  deleted                found by lineage+token
+  artifact     f60f0879  shredded (encrypted)   found by lineage
+  lesson 94efbb85: kept (3 other contributors, k=3)
+  seen by copy          00942ff7 memory
+  seen by copy          f60f0879 artifact
+  seen by copy          f833433f conversation
+  seen by segmentation  00942ff7 memory
+Attack: 72 probes, 0 recoveries, 0 suspected copies
+  review 94efbb85 (promoted): reads much like erased text (similarity 0.555)
+Status: needs_review in 1.9s.
+```
+
+The last two lines are real: the semantic sweep errs toward review, and the demo's generic campaign lesson
+lands just over its 0.55 threshold, so a person has to look before the report can be `complete`.
+
+```mermaid
+flowchart LR
+  A[research / segmentation / copy agents] --> G[Gateway: tokens only]
+  G --> M[(Meko: memory, knowledge, conversations and decision traces,<br/>promoted memory, artifacts, learnings, call log)]
+  G --> P[(PostgreSQL: encrypted token map, lineage, reads, report chain)]
+  E[Eraser] --> P
+  E --> M
+  E --> X[Attacker: searches, export, Context Gaps]
+  X --> M
+```
+
+### Who saw this person
+
+Every report has an `exposure` list: which agent was handed which of the person's items, from Meko's own
+call log (the ids each memory search returned) and the gateway's read log (searches, reads by id, traces,
+artifacts). The copy agent works from the segmentation agent's decision trace in Meko, so both show up.
+
+### A report (cut to two entries per list)
+
+```json
+{"status": "complete",
+ "found": [{"store": "memory", "found_by": ["lineage", "token"], "action": "deleted"},
+           {"store": "promoted", "found_by": ["lineage"], "action": "kept (lesson)"}],
+ "exposure": [{"agent": "copy", "item": "f6ab80a1-…", "store": "memory", "via": ["gateway"],
+               "first_seen": "2026-12-25T13:20:57", "last_seen": "2026-12-25T13:20:57"}],
+ "lessons": [{"other_contributors": 3, "k": 3, "action": "kept"}],
+ "not_deletable": [{"what": "artifact: this Meko build has no artifact_delete",
+                    "remedy": "none needed, ciphertext", "harmless": true}],
+ "needs_review": [],
+ "memory_extractor": {"enabled": false, "queued_turns": 0},
+ "attack": {"probes": 51, "recovered": [], "weak": [], "suspected_copies": []},
+ "hash": "e34495bf…", "prev_hash": "00000000…"}
+```
+
 ## Why a normal delete is not enough
 
 In the benchmark ([RESULTS.md](RESULTS.md)), searching for a customer by name and deleting the matches
 (including promoted memories over REST) left 12 of 36 planted items readable: derived notes without the
 name, and artifacts. Clean Forget left 0 of 36. Those items were written with their subject or parents
-named. **Without that, it does much worse:** of 23 hard cases about an erased person, 5 were removed, 8
-were kept and reported for review, and 10 were missed while the report said `complete` (nickname,
-misspelling, paraphrase, pronoun, transliteration and the like). In the local Meko build, we also found:
+named. **Without that, detection is much weaker.** In 23 hard cases about an erased person, when the writer
+names nothing, 5 were removed and the other 18 kept the report from saying `complete` (none missed). When
+the writer wrongly declares the item to be about no one, **9 were missed** while the report said
+`complete` (nickname, misspelling, initials, handle, pronoun, transliteration and the like). In the local
+Meko build, we also found:
 
 | Left behind by ordinary deletes | What Clean Forget does |
 | --- | --- |
@@ -24,27 +85,52 @@ misspelling, paraphrase, pronoun, transliteration and the like). In the local Me
 
 ## Setup
 
-Needs: Linux, Python 3.13, PostgreSQL 16 binaries, and a built local Meko (not included).
-Defaults match the development machine; override with the variables below.
+Needs Linux, Python 3.13, PostgreSQL 16 server binaries, and either a local Meko or what it takes to
+build one (git, Go 1.26+, Node 22.13+, npm, a C compiler).
 
 ```sh
-make setup    # virtualenv, start Meko if it is down, create and start a private PostgreSQL cluster
+make setup    # virtualenv; find or build Meko and start it; create a private PostgreSQL cluster
 make demo     # campaign, erasure request, attack, report (synthetic people)
 make test     # tests against the real Meko and PostgreSQL
 make bench    # naive delete vs Clean Forget; rewrites RESULTS.md
 make serve    # HTTP API on 127.0.0.1:8099
+make stop     # stop the Meko and PostgreSQL that setup started
 ```
+
+`make setup` uses a Meko that already answers on `MEKO_URL`, else `MEKO_BIN` or `meko` on PATH, else it
+builds the pinned revision of [yugabyte/meko](https://github.com/yugabyte/meko) into `.local/` and runs it
+there in the foreground mode (no login service; its models download on first start). Verified from a fresh
+clone with an empty HOME on the development machine (Linux, as root, behind a proxy). Meko's official
+installer (`curl -fsSL https://mekodata.ai/install.sh | sh`) should work too, with `MEKO_TOKEN_FILE` set to
+`~/.meko/client.token`; **not tried**, as that host was unreachable there. `.github/workflows/ci.yml` runs
+the tests, demo and benchmark; **it has not run yet** (this repository is not published).
 
 | Variable | Default |
 | --- | --- |
-| `MEKO_URL`, `MEKO_TOKEN_FILE` | `http://127.0.0.1:7777`, `/home/user/mekohome/.meko/client.token` |
-| `MEKO_BIN`, `MEKO_HOME` (to start Meko) | `/home/user/yugabyte/meko/src/meko/bin/meko`, `/home/user/mekohome` |
-| `CF_DATABASE_URL`, `CF_TEST_DATABASE_URL` | socket in `/home/user/pgdata`, port 5433 |
-| `CF_PGDIR`, `CF_PGPORT`, `PGBIN` | used by `scripts/postgres.sh` |
+| `MEKO_URL`, `MEKO_TOKEN_FILE` | `http://127.0.0.1:7777`, `.local/mekohome/.meko/client.token` |
+| `MEKO_BIN`, `MEKO_HOME`, `MEKO_SRC`, `MEKO_REF` | used by `scripts/meko.sh` |
+| `CF_DATABASE_URL`, `CF_TEST_DATABASE_URL` | unix socket in `CF_PGDIR`, port `CF_PGPORT` (5433) |
+| `CF_PGDIR`, `PGBIN` | `.local/pg` (as root: `/var/tmp/cleanforget-pg`); newest `/usr/lib/postgresql/*/bin` |
 | `CF_SECRETS_DIR` | `./.secrets` (master key, suppression key, API token; git-ignored) |
 | `CF_K_THRESHOLD` | `3`: contributors a lesson needs besides the erased person |
 | `CF_SUPPRESSION` | `on`: keep keyed hashes of erased identifiers |
-| `CF_LLM_URL`, `CF_LLM_API_KEY`, `CF_LLM_MODEL` | unset: a deterministic offline model. The HTTP adapter is untested |
+| `CF_LLM_URL`, `CF_LLM_API_KEY`, `CF_LLM_MODEL` | unset: a deterministic offline model |
+
+With a model configured (any OpenAI-compatible chat URL), it chooses what segmentation selects and writes
+the draft and the lesson; it sees tokens only, and what it writes is redacted again. Tested against a local
+stand-in server, **not against a real model**.
+
+## Meko's self-learning
+
+- **Learnings** (Meko's review queue): `GET /learnings`, and `POST /memories/{id}/keep` is a person
+  approving one. Besides the notes selected now, campaign drafts quote up to three a person has kept. A lesson the eraser
+  rewrote from other people's notes waits in the queue again unless it was promoted.
+- **Memory extraction**: whatever Meko's extractor derives from a turn carries that turn's id
+  (`meko_message_id`), and goes when the turn's conversation goes. **The extractor itself has not run here:**
+  it needs a signed-in Claude Code. The tracing is tested with memories written in the shape Meko's source
+  gives extracted ones, and `test_extractor_end_to_end` is skipped unless you have run
+  `meko memory-extractor use claude`. The report records whether it was on. It would send turns (tokens,
+  not identifiers, for registered people) to the model provider.
 
 ## How it works
 
@@ -56,32 +142,40 @@ Eraser ──────┘──> Attacker ──> searches, export, Context G
 ```
 
 1. **Gateway.** Names, phones, emails, addresses and ids of registered people become tokens such as
-   `[s_1a2c9814ab25:phone]`. A single word of the name of someone not named in `subjects` becomes
-   `[name]` and is noted for review. Text that still looks personal is refused without quoting it, as is
-   anything shaped like a token that was never issued. Only five agent names are accepted.
-2. **Lineage.** Every item records its subjects and parents. Subjects are inherited through any number
-   of generations.
-3. **Erasure.** Items tied to the person by lineage, by their token, or by a phone, email, address, id or
-   full name (for writes that went around the gateway) are deleted or shredded, over a full export of
-   each datapack. A single name word never deletes anything: it may be another person, or the word
-   "rose". Writes wait while an erasure runs. What was found is journalled (keyed hashes, no wording)
-   before anything is deleted, so a retry after a failure cannot forget it.
-4. **Lessons.** Kept word for word only if it was never tagged or tokenised as theirs, holds none of
-   their data and has `k` other contributors. Otherwise, with `k` contributors, it is derived again from
-   the other people's source notes, never from the old wording; else deleted.
-5. **Attack.** Searches by every identifier, reads every record, export file and Context Gap, and looks
-   for six-word runs copied from erased items.
-6. **Report.** `incomplete` if something identifying remains or cannot be deleted. `needs_review` if there
-   is a possible copy, an item holding one word of their name, a record the lineage cannot account for (a
-   write around the gateway, or one that failed half way) or a datapack that has gone missing. Otherwise
-   `complete`, which means no more than what the last limitation in the report says. Chained by SHA-256,
-   stored in PostgreSQL and as a Meko artifact with no personal data (a repeated `POST /erasures` puts
-   the artifact back if Meko failed then). Publish the chain head elsewhere if it must resist a database
-   admin.
+   `[s_1a2c9814ab25:phone]`, also with accents, a digit typed for a letter, a plural, `Rd` for `Road`, or an
+   email's mailbox name written alone. A single word of the name of someone not named in `subjects` becomes
+   `[name]`. Text that still looks personal is refused without quoting it, as is anything shaped like a token
+   that was never issued. Only five agent names are accepted.
+2. **Attribution fails closed.** A write names its `subjects`, its `parents`, or says `about_no_one`. One
+   that does none, and in which no registered person is recognised, is accepted but listed (`GET /review`),
+   and **no report is `complete` while it stands** (`POST /items/{id}/attribute` settles it).
+3. **Lineage.** Subjects are inherited through any number of generations, across datapacks.
+4. **Erasure.** Items tied to the person by lineage, token, the turn Meko extracted them from, or a phone,
+   email, address, id or full name (whole words) are deleted or shredded, over a full export of each
+   datapack. A single name word never deletes anything. Writes wait while an erasure runs. What was found is
+   journalled (ids and keyed hashes, no wording) before anything is deleted.
+5. **Semantic sweep.** Before deleting, Meko is searched (unrecorded) with the wording of the person's own
+   notes; anything reading much like it that isn't recorded as someone else's, and any such lesson, goes to
+   review.
+6. **Lessons.** Kept word for word only if never tagged or tokenised as theirs, holding none of their data
+   and with `k` other contributors. Otherwise, with `k` contributors, derived again from the other people's
+   source notes, never from the old wording; else deleted.
+7. **Attack.** Searches by every identifier, reads every record, export file and Context Gap, and looks for
+   six-word runs copied from erased items.
+8. **Report.** `incomplete` if something identifying remains or cannot be deleted. `needs_review` for a
+   possible copy or paraphrase, one word of their name, an undeclared write, a record lineage cannot account
+   for, or a missing datapack. Otherwise `complete`, which means no more than the limitations in the report
+   say. Chained by SHA-256, stored in PostgreSQL and as a Meko artifact with no personal data. Publish the
+   chain head elsewhere if it must resist a database admin.
+9. **Afterwards.** Their full name, phone, email, mailbox name, address and ids cannot be written back
+   (`[erased]`). One word of the name is left alone (it is shared by too many people) and the item is listed
+   in `GET /review`. If they come back, `POST /subjects` with `fresh_consent: true` lifts the block and
+   records that it did.
 
 Meko features used: separate customer and brand datapacks, memory, knowledge base, conversations with
-`reasoning` and `plan`, `memory_promote`, artifacts, `context_search` (its `token_savings` is returned by
-`/search`), `datapack_metrics` (`/metrics`), datapack export.
+`reasoning` and `plan` (written, and read back by the next agent), `memory_promote`, learnings and
+keep-as-memory, artifacts, `context_search` (its `token_savings` is returned by `/search`), the call log,
+Context Gaps, `datapack_metrics` (`/metrics`), datapack export.
 
 ## API
 
@@ -98,8 +192,9 @@ api -d '{"identifier":"9812345678"}' http://127.0.0.1:8099/erasures
 
 | Route | Purpose |
 | --- | --- |
-| `POST /subjects` | Register identifiers (name, phone of 8+ digits, email, address, id); returns `subject_id` |
-| `POST /memories`, `/memories/{id}/promote` | Remember (`subjects`, `parents`, `lesson`), promote |
+| `POST /subjects` | Register identifiers (name, phone of 8+ digits, email, address, id; `fresh_consent`); returns `subject_id` |
+| `POST /memories`, `/memories/{id}/promote`, `/memories/{id}/keep` | Remember (`subjects`, `parents`, `about_no_one`, `lesson`), promote, approve |
+| `GET /review`, `POST /items/{id}/attribute`, `GET /learnings` | What a person should look at |
 | `POST /conversations`, `/knowledge`, `/artifacts`; `GET /artifacts/{id}` | Other stores |
 | `POST /search` | Redacted `context_search`; hit ids can be used as `parents` |
 | `POST /campaigns` | Run segmentation and copy agents |
@@ -110,11 +205,12 @@ api -d '{"identifier":"9812345678"}' http://127.0.0.1:8099/erasures
 ## What the detector cannot catch
 
 It matches patterns; it does not understand text. From the benchmark, these are not noticed: a misspelt
-name, initials, a nickname, a user handle, a pronoun, an indirect description, a paraphrase, a phone number
+name, initials, a nickname, a user handle (other than the email's mailbox name), a pronoun, an indirect description,
+a paraphrase (the sweep catches some), a phone number
 split across a sentence, a name transliterated into another script, and a name with a case ending attached
 (Marathi, Tamil and other languages that do this). Also names of **unregistered** people with no "Mr." or
 "my name is". Such text is erased only if it was written with its subject or parents named.
-**Pass `subjects` and `parents`.** The hard cases were written by the detector's author, so real text will
+**Pass `subjects` and `parents`, and do not say `about_no_one` unless it is true.** The hard cases were written by the detector's author, so real text will
 likely do worse.
 
 ## Limits
@@ -124,15 +220,22 @@ likely do worse.
 - Data written to Meko around the gateway is deleted where possible, but Meko's memory history and
   artifacts keep it. The report says `incomplete`; the remedy is `DELETE /datapacks/{id}`, which drops
   everything in that datapack.
-- A record written around the gateway makes every later erasure `needs_review` until it is removed.
+- A record written around the gateway, and every undeclared write, makes each later erasure `needs_review`
+  until it is removed or attributed. In a busy team that is a real queue to work through.
+- The sweep's threshold (0.55 cosine) was chosen on a handful of examples; expect both false alarms and
+  misses. It searches memory and knowledge, not conversations or artifacts, and roughly doubled the time per
+  erasure in the benchmark.
+- A memory marked as extracted by someone holding the Meko token is believed, and adopted into lineage.
+- The exposure list holds only reads through the gateway and Meko's memory searches (90 days).
+- After erasure, a single word of their name can be written again; it is listed, not hidden.
 - The suppression list is pseudonymous data. With its key, phone numbers can be brute-forced, and
   `POST /subjects` tells an API user that a phone or email was erased. `CF_SUPPRESSION=off` avoids both,
   and then erased identifiers can be written again.
 - An item about two people goes when either is erased, and a multi-person artifact becomes unreadable.
-- Name words are hidden even where they are ordinary words ("rose"), and stay blocked after erasure.
+- While a person is registered, words of their name are hidden even where they are ordinary words ("rose").
   Words of a single letter are never matched; two-letter ones are.
 - A lesson that holds something about one person but no name, token or copied wording, and was never
-  tagged with them, is kept if `k` others contributed to it.
+  tagged with them, is kept if `k` others contributed to it (the sweep lists it only if it reads much like their notes).
 - Only datapacks created through this app are searched. One API token, no per-agent permissions; do not
   expose the API or give agents the Meko token or database directly.
 - Built for a demo's scale: each write decrypts every identifier, each erasure exports every datapack.
