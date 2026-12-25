@@ -98,7 +98,8 @@ class Eraser:
             self.meko, list(records), identifiers, subject, frozenset(state["prints"]), self.vault.fingerprint, own
         )
         for entry in state["found"].values():
-            if entry["store"] == "artifact":
+            entry.setdefault("action", "not verified: datapack gone")  # it vanished between two attempts
+            if entry["store"] == "artifact" and entry["datapack"] in records:
                 harmless = entry["action"] == "shredded (encrypted)"
                 not_deletable.append(
                     {"datapack": entry["datapack"], "id": entry["id"],
@@ -106,7 +107,7 @@ class Eraser:
                      "remedy": "none needed, ciphertext" if harmless else "DELETE /datapacks/{datapack}",
                      "harmless": harmless}
                 )
-        not_deletable += state["history"]
+        not_deletable += [n for n in state["history"] if n["datapack"] in self.db.datapacks()]
         # An artifact that cannot be deleted is fine only if it is ciphertext under the destroyed key.
         if result["recovered"] or any(not n["harmless"] for n in not_deletable):
             status = "incomplete"

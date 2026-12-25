@@ -86,7 +86,7 @@ def matcher(kind: str, value: str) -> re.Pattern:
     elif kind == "email":
         body = re.escape(normalize(value))
     else:
-        inner = rf"(?:(?!{WORD}).)*".join(map(re.escape, words(value)))
+        inner = rf"(?:(?!{WORD})[\s\S])*".join(map(re.escape, words(value)))
         body, value = rf"(?<!{WORD}){inner}(?!{WORD})", "".join(words(value))
     if not value:
         raise ValueError("empty identifier")  # an empty pattern would match everywhere

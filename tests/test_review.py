@@ -9,6 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 from fastapi.testclient import TestClient
 
+from cleanforget import pii
 from cleanforget.api import create_app
 from cleanforget.attacker import attack
 from cleanforget.demo import identifiers
@@ -302,3 +303,19 @@ def test_bad_input_is_400(app):
         client.delete(f"/datapacks/{uuid.uuid4()}"),
     ):
         assert 400 <= response.status_code < 500, (response.request.url, response.status_code)
+
+
+def test_datapack_vanishing_between_attempts(app, dp, monkeypatch):
+    sid = person(app, "Tobrin Kessavel")
+    extra = app.gateway.create_datapack("brand")
+    app.gateway.add_artifact(extra, "copy", "Offer", (sid,))
+    with monkeypatch.context() as patch:
+        patch.setattr("cleanforget.eraser.attack", boom)
+        with pytest.raises(RuntimeError):
+            app.eraser.erase(sid)
+    app.meko.call("datapack_delete", datapack_id=extra, conversation_id="0" * 32)
+    assert app.eraser.erase(sid)["status"] == "needs_review"
+
+
+def test_full_name_split_over_lines_is_still_the_full_name():
+    assert pii.strength("Vexmara\nDolquin", [("name", "Vexmara Dolquin")]) == "strong"
