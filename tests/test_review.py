@@ -489,3 +489,37 @@ def test_fresh_consent_lifts_the_block(app, dp):
     assert "[erased]" not in written(app, dp, item) and sid in written(app, dp, item)
     assert app.db.one("SELECT subject_id FROM consents")["subject_id"] == sid
     assert client.get("/review").json() == {"items": []}
+
+
+# R2-8 -- other spellings of the same identifier are recognised
+@pytest.mark.parametrize(
+    ("identifier", "text"),
+    [
+        (("email", "qorvin.dast@example.com"), "qorvin.dast posted a review."),
+        (("address", "14 Harbour Road"), "Deliver to 14 Harbour Rd."),
+        (("name", "Zoé Quennet"), "Zoe Quennet rang."),
+        (("name", "Ilsa Ombelu"), "1lsa 0mbelu rang."),
+    ],
+)
+def test_other_spellings_do_not_survive(app, dp, identifier, text):
+    sid = app.vault.register([identifier])
+    item = app.meko.call(
+        "memory_add", datapack_id=dp, agent_id="rogue", conversation_id=app.gateway.thread(dp, "research"), text=text
+    )["results"][0]["id"]
+    assert app.gateway.redact(text)[1] == {sid}
+    report = app.eraser.erase(sid)
+    assert item not in held(app, dp) and report["attack"]["recovered"] == []
+
+
+def test_plural_and_misspelt_single_words_go_to_review_not_to_deletion(app, dp):
+    sid = app.vault.register([("name", "Marek Aroste"), ("email", "info.desk@example.com")])
+    items = [
+        app.meko.call(
+            "memory_add", datapack_id=dp, agent_id="rogue", conversation_id=app.gateway.thread(dp, "research"), text=t
+        )["results"][0]["id"]
+        for t in ("The Arostes household wants evenings.", "Ask ar0ste about it.")
+    ]
+    report = app.eraser.erase(sid)
+    assert report["status"] == "needs_review" and set(items) <= set(held(app, dp))
+    assert set(items) <= {r["id"] for r in report["needs_review"]}
+    assert pii.handle("marketing@example.com") is None and pii.handle("ravikant@example.com") is None

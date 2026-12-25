@@ -51,7 +51,7 @@ class Vault:
         self._mac_key = _key_file(secrets_dir / "suppression.key")
 
     def _mac(self, kind: str, value: str) -> bytes:
-        canonical = pii.phone_digits(value) if kind == "phone" else pii.compact(value)
+        canonical = pii.phone_digits(value) if kind == "phone" else pii.compact(pii.unaccent(value))
         return hmac.new(self._mac_key, canonical.encode(), hashlib.sha256).digest()
 
     def fingerprint(self, words: tuple[str, ...]) -> str:
@@ -142,6 +142,7 @@ class Vault:
         identifiers = [(k, v) for _, k, v in self.live(subject)]
         macs = [self._mac(k, v) for k, v in identifiers if k != "name"]
         macs += [m for k, v in identifiers if k == "name" for m in self._name_macs(v)]
+        macs += [self._mac("email", pii.handle(v)) for k, v in identifiers if k == "email" and pii.handle(v)]
         words = [self._mac("name", p) for k, v in identifiers if k == "name" for p in pii.name_parts(v)]
         with self.db.connect() as conn:
             for mac in macs if self.suppression else []:

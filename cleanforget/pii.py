@@ -3,6 +3,7 @@
 This is pattern matching, not understanding. See README "What the detector cannot catch".
 """
 
+import functools
 import re
 import sys
 import unicodedata
@@ -29,6 +30,46 @@ _SPELLED = re.compile(r"(?:\b(?:zero|oh|one|two|three|four|five|six|seven|eight|
 _INTRODUCTION = re.compile(
     r"\b(?:(?:Mr|Mrs|Ms|Dr|Shri|Smt)\b\.?|(?i:my name is|i am|i'm|this is|customer named))\s+[A-Z][a-z]{2,}"
 )
+
+
+# Spellings that are the same word: accents, a digit or sign typed for a letter, short forms in addresses.
+_LOOKALIKE = {"a": "a@4", "e": "e3", "i": "i1", "o": "o0", "s": "s5$", "t": "t7"}
+_ACCENTED: dict[str, str] = {}
+for _c in map(chr, range(0xC0, 0x250)):
+    _base = unicodedata.normalize("NFD", _c)[0].lower()
+    if _base.isascii() and _base.isalpha() and _base != _c:
+        _ACCENTED[_base] = _ACCENTED.get(_base, "") + _c
+_SHORT = [("road", "rd"), ("street", "st"), ("lane", "ln"), ("avenue", "ave"), ("apartment", "apt")]
+# Mailbox names that belong to a role, not a person.
+_ROLES = {"contact", "marketing", "support", "accounts", "office", "enquiry", "noreply", "billing"}
+
+
+def unaccent(text: str) -> str:
+    """Without Latin accents. Vowel signs of other scripts are left alone."""
+    return unicodedata.normalize("NFC", re.sub(r"[\u0300-\u036f]", "", unicodedata.normalize("NFD", text)))
+
+
+def _variants(word: str, address: bool = False) -> str:
+    """A pattern for one word of a name or address in its other spellings."""
+    word = unaccent(word).casefold()
+    if address:
+        for long, short in _SHORT:
+            if word in (long, short):
+                return f"(?:{long}|{short})"
+    if not word.isalpha():
+        return re.escape(word)
+    body = "".join(
+        f"[{re.escape(_LOOKALIKE.get(c, c) + _ACCENTED.get(c, ''))}]" for c in word
+    )
+    # A plural ("the Arostes"), only for words long enough not to turn into another common word.
+    return body + ("(?:e?s)?" if len(word) >= 5 else "")
+
+
+def handle(email: str) -> str | None:
+    """The mailbox name, when it is distinctive enough to identify someone when written alone."""
+    local = normalize(email).split("@")[0]
+    distinctive = re.search(r"[._\-\d]", local) and len(compact(local)) >= 6 and compact(local) not in _ROLES
+    return local if distinctive else None
 
 
 def normalize(text: str) -> str:
@@ -100,8 +141,11 @@ def matcher(kind: str, value: str) -> re.Pattern:
         body, value = rf"(?<!\d)(?:(?:\+\s*)?91[\s\-.]*|0)?{digits}(?!\d)", phone_digits(value)
     elif kind == "email":
         body = re.escape(normalize(value))
+        if handle(value):
+            body += rf"|(?<![\w.+-]){re.escape(handle(value))}(?![\w@+-]|\.\w)"
     else:
-        inner = rf"(?:(?!{WORD})[\s\S])*".join(map(re.escape, words(value)))
+        spell = re.escape if kind == "id" else functools.partial(_variants, address=kind == "address")
+        inner = rf"(?:(?!{WORD})[\s\S])*".join(map(spell, words(value)))
         body, value = rf"(?<!{WORD}){inner}(?!{WORD})", "".join(words(value))
     if not value:
         raise ValueError("empty identifier")  # an empty pattern would match everywhere
@@ -138,8 +182,8 @@ def _disguised(text: str, kind: str, value: str) -> bool:
     if kind == "phone":
         digits = phone_digits(value)
         return any(holds(text, prefix + digits) for prefix in ("", "0", "91"))
-    needle = compact(value)
-    return len(needle) >= 6 and holds(text, needle)
+    needle = compact(unaccent(value))
+    return len(needle) >= 6 and holds(unaccent(text), needle)
 
 
 def mentions(text: str, identifiers: list[tuple[str, str]]) -> bool:

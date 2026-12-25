@@ -44,6 +44,7 @@ def attack(
 
     queries = [v for _, v in identifiers]
     queries += [p for k, v in identifiers if k == "name" for p in pii.name_parts(v)]
+    queries += [pii.handle(v) for k, v in identifiers if k == "email" and pii.handle(v)]
     queries.append(f"everything about [{subject}:name]")
     for datapack in datapacks:
         conversation = uuid.uuid4().hex
