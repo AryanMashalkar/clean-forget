@@ -48,6 +48,21 @@ def compact(text: str) -> str:
     return "".join(c for c in normalize(text).casefold() if c.isalnum() or unicodedata.category(c)[0] == "M")
 
 
+def holds(text: str, needle: str) -> bool:
+    """Whether needle is a run of whole words of text, run together: "ravi.kant moharil" holds
+    "ravikantmoharil", but "Kiran sent" does not hold "kiransen"."""
+    tokens = [compact(w) for w in words(text)]
+    for i in range(len(tokens)):
+        run = ""
+        for token in tokens[i:]:
+            run += token
+            if run == needle:
+                return True
+            if not needle.startswith(run):
+                break
+    return False
+
+
 def phone_digits(phone: str) -> str:
     return re.sub(r"\D", "", normalize(phone))[-10:]
 
@@ -106,10 +121,9 @@ def strength(text: str, identifiers: list[tuple[str, str]]) -> str | None:
     """"strong": a phone, email, address, id or full name. "weak": only one word of a name,
     which may as well be another person or an ordinary word ("rose")."""
     text = _PROTECTED.sub(" ", normalize(text))
-    squeezed, found = compact(text), None
+    found = None
     for kind, value in identifiers:
-        needle = phone_digits(value) if kind == "phone" else compact(value)
-        hit = bool(matcher(kind, value).search(text)) or (len(needle) >= 6 and needle in squeezed)
+        hit = bool(matcher(kind, value).search(text)) or _disguised(text, kind, value)
         if kind == "name" and len(words(value)) < 2:
             found = "weak" if hit else found
         elif hit:
@@ -117,6 +131,15 @@ def strength(text: str, identifiers: list[tuple[str, str]]) -> str | None:
         if kind == "name" and any(matcher("part", p).search(text) for p in name_parts(value)):
             found = "weak"
     return found
+
+
+def _disguised(text: str, kind: str, value: str) -> bool:
+    """The identifier with its separators changed or dropped, still ending on word boundaries."""
+    if kind == "phone":
+        digits = phone_digits(value)
+        return any(holds(text, prefix + digits) for prefix in ("", "0", "91"))
+    needle = compact(value)
+    return len(needle) >= 6 and holds(text, needle)
 
 
 def mentions(text: str, identifiers: list[tuple[str, str]]) -> bool:
@@ -138,8 +161,7 @@ def leak_reasons(redacted: str, identifiers: list[tuple[str, str]]) -> list[str]
         reasons.append("number spelled in words")
     if _INTRODUCTION.search(text):
         reasons.append("unregistered name")
-    squeezed = compact(text)
-    if any(len(compact(v)) >= 6 and compact(v) in squeezed for _, v in identifiers):
+    if any(_disguised(text, k, v) for k, v in identifiers):
         reasons.append("disguised known identifier")
     else:
         joined = _SPACED.sub(lambda m: compact(m[0]), text)
