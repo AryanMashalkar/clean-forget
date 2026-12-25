@@ -53,8 +53,8 @@ h1 { font-family: var(--display); font-size: clamp(3.4rem, 7vw, 6rem); line-heig
 #title-note { font: 0.92rem/1.5 var(--sans); color: var(--pale); min-height: 3em; }
 
 /* Captions sit on a band that darkens the floor of the room */
-#lower { --fade: 44px; position: fixed; inset: auto 0 0 0; padding: var(--fade) clamp(16px, 4vw, 56px) 76px; display: grid; justify-items: center; gap: 10px; text-align: center; pointer-events: none; background: linear-gradient(transparent, rgb(5 24 48 / 0.92) var(--fade), rgb(5 24 48 / 0.97)); }
-#caption { min-height: 76px; max-width: 880px; }
+#lower { --fade: 30px; position: fixed; inset: auto 0 0 0; padding: var(--fade) clamp(16px, 4vw, 56px) 68px; display: grid; justify-items: center; gap: 6px; text-align: center; pointer-events: none; background: linear-gradient(transparent, rgb(5 24 48 / 0.82) var(--fade), rgb(5 24 48 / 0.94)); }
+#caption { min-height: 70px; max-width: 880px; }
 .caption-in { display: grid; justify-items: center; gap: 6px; animation: develop 0.9s cubic-bezier(0.16, 1, 0.3, 1); }
 #caption h2 { font: 2.1rem/1.15 var(--display); }
 #caption p { font-size: 1.05rem; max-width: 68ch; text-wrap: pretty; }
@@ -64,6 +64,7 @@ body[data-mode='film'] .facts li::before { content: ''; display: inline-block; w
 @keyframes develop { from { opacity: 0; filter: blur(5px); transform: translateY(6px); } }
 
 #action { pointer-events: auto; display: grid; justify-items: center; gap: 10px; }
+#action blockquote small { display: block; margin-top: 6px; font: 0.75rem/1.4 var(--mono); color: var(--ink-soft); }
 #action blockquote { max-height: 22vh; overflow-y: auto; overflow-wrap: anywhere; margin: 0; background: var(--chalk); color: var(--ink); font: 1.2rem/1.4 var(--serif); padding: 10px 18px; max-width: 34em; }
 
 /* Scenes as pegs on a line: the order is the information. */
@@ -79,10 +80,10 @@ body[data-mode='explore'] #scenes { display: none; }
 #controls { left: 50%; translate: -50% 0; }
 #prefs { right: 16px; }
 #controls button, #prefs button { min-height: 40px; padding: 0 14px; font-size: 14px; }
-body[data-mode='title'] #controls { display: none; }
+body[data-mode='title'] #controls, body[data-mode='title'] #lens { display: none; }
 body:has(#panel:not([hidden])) #prefs { display: none; }
 @media (min-width: 861px) and (max-width: 1200px) { #prefs { bottom: auto; top: 14px; } }
-#waiting { position: fixed; top: 12px; left: 50%; translate: -50% 0; z-index: 4; background: var(--chalk); color: var(--ink); padding: 8px 14px; font-weight: 700; max-width: 92vw; }
+#waiting { color: var(--pale); font-size: 0.85rem; max-width: 92vw; }
 
 /* Panels are sheets of paper */
 #panel, #error, #pair { background: var(--chalk); color: var(--ink); box-shadow: 0 18px 50px rgb(2 12 28 / 0.55); scrollbar-color: #8aa3c4 transparent; }
@@ -170,7 +171,6 @@ body.is-flat[data-mode='title'] #title { background: rgb(7 33 63 / 0.98); }
   #lower { --fade: 34px; padding: var(--fade) 12px 66px; }
   /* With a panel open during the film, the captions and scenes move above the picture. */
   body[data-mode='film']:has(#panel:not([hidden])) #lower { top: 0; bottom: auto; padding: 56px 12px 30px; background: linear-gradient(rgb(5 24 48 / 0.97) calc(100% - 26px), transparent); }
-  #waiting { top: 58px; width: max-content; }
   #caption h2 { font-size: 1.5rem; }
   #caption p { font-size: 0.95rem; line-height: 1.42; }
   .facts { font-size: 0.82rem; gap: 2px 14px; }
@@ -192,4 +192,46 @@ body.is-flat[data-mode='title'] #title { background: rgb(7 33 63 / 0.98); }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
+}
+
+/* The reader's view is always announced for what it is. */
+#lens-note { position: fixed; top: 14px; left: 50%; translate: -50% 0; z-index: 3; width: max-content; max-width: 92vw; background: var(--chalk); color: var(--ink); border: 3px dashed var(--ink); padding: 6px 16px; text-align: center; }
+body[data-mode='title'] #lens-note, body:has(#browse-box[open]) #lens-note { display: none; }
+#lens[aria-pressed='true'] { background: var(--chalk); color: var(--ink); }
+.token { font: 700 0.76rem var(--mono); background: var(--ink); color: var(--chalk); padding: 1px 4px; }
+.token.theirs { background: var(--amber); color: #1d1200; }
+.card-kind small { display: block; font: 700 0.68rem var(--sans); margin-top: 3px; }
+
+/* Before and after, the size of the claim. */
+#proof { position: fixed; inset: 0; z-index: 2; display: grid; align-content: center; justify-items: center; gap: clamp(18px, 5vh, 56px); padding: 70px 20px 130px; text-align: center; background: rgb(5 24 48 / 0.9); animation: develop 0.8s cubic-bezier(0.16, 1, 0.3, 1); }
+#proof p { display: grid; justify-items: center; font: clamp(1.2rem, 2.4vw, 2.2rem)/1.3 var(--serif); max-width: 30em; }
+#proof strong { font: 400 clamp(6rem, min(24vh, 30vw), 17rem)/0.95 var(--display); font-variant-numeric: tabular-nums; }
+#proof .before { color: var(--pale); }
+#proof .before strong { color: var(--amber); }
+#proof .after { visibility: hidden; }
+#proof .after.on { visibility: visible; animation: develop 0.9s cubic-bezier(0.16, 1, 0.3, 1); }
+body:has(#proof:not([hidden])) #caption { visibility: hidden; }
+
+/* A recording at 1920 and up is watched from further off. */
+@media (min-width: 1700px) and (min-height: 900px) {
+  #caption { max-width: 1280px; }
+  #caption h2 { font-size: 3.1rem; }
+  #caption p { font-size: 1.45rem; }
+  .facts { font-size: 1.15rem; }
+  #scenes { width: min(960px, 100%); }
+  #scenes li { font-size: 0.95rem; }
+  #action blockquote { font-size: 1.5rem; }
+  #action button, #controls button, #prefs button { font-size: 17px; min-height: 48px; }
+  #panel { width: 480px; font-size: 1.05rem; }
+  body:has(#panel:not([hidden])) #lower { right: 494px; }
+  body:has(#panel:not([hidden])) #controls { left: calc(50% - 247px); }
+}
+
+/* On a phone the settings have a solid bar of their own, so that nothing sits on a print. */
+@media (max-width: 860px) {
+  body:not([data-mode='title'])::before { content: ''; position: fixed; inset: 0 0 auto 0; height: 58px; z-index: 1; background: linear-gradient(rgb(5 24 48 / 0.97) 82%, transparent); pointer-events: none; }
+  #prefs { z-index: 3; }
+  #browse { z-index: 3; }
+  #lens-note { top: 62px; font-size: 0.78rem; width: 92vw; padding: 4px 10px; }
+  body[data-mode='title'] #lens-note { display: none; }
 }

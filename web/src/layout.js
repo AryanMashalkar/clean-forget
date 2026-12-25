@@ -16,7 +16,8 @@ export function layout(model, portrait) {
     for (let i = 0; i === 0 || i < items.length; i += perLine) chunks.push(items.slice(i, i + perLine));
     chunks.forEach((chunk, c) => {
       const y = 2.62 + (level + c) * RISE;
-      const z = -(level + c) * (portrait ? 0.7 : 1.8);
+      // Lines stand well apart in depth, and the right of each pair hangs further back.
+      const z = -(level + c) * (portrait ? 0.9 : 2.5) - (!portrait && cx > 0 ? 1.3 : 0);
       rows.push({ key, x: cx, y, z, width, tag: c === 0 });
       chunk.forEach((item, i) => prints.set(item.id, [cx + (i - (chunk.length - 1) / 2) * STEP, y - 0.06, z]));
     });

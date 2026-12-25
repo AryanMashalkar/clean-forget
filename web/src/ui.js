@@ -17,7 +17,7 @@ export class UI {
       const node = $(s);
       return node && !node.hidden && node.getClientRects().length ? node.getBoundingClientRect() : null;
     };
-    const insets = { top: 56, right: 0, bottom: 0, left: 0 };
+    const insets = { top: wide ? 56 : 66, right: 0, bottom: 0, left: 0 };
     const stage = box('#lower');
     const panel = box('#panel');
     // On a phone with a panel open during the film, the captions move to the top.
@@ -60,7 +60,7 @@ export class UI {
   }
 
   /** Buttons the viewer has to press. Resolves null if the chapter is left without an answer. */
-  ask(quote, choices) {
+  ask(quote, choices, stored = '') {
     this.cancelAsk();
     return new Promise((resolve) => {
       const action = $('#action');
@@ -74,7 +74,7 @@ export class UI {
       };
       this.asking = done;
       action.replaceChildren(
-        h('blockquote', { id: 'ask-quote', tabindex: '0' }, quote),
+        h('blockquote', { id: 'ask-quote', tabindex: '0' }, quote, stored && h('small', {}, `Meko holds: ${stored.length > 160 ? `${stored.slice(0, 160)}…` : stored}`)),
         h('div', { class: 'choices' }, choices.map((c) => h('button', { type: 'button', class: c.primary ? 'primary' : '', onclick: () => done(c.value) }, c.label))),
       );
       this.onResize();
@@ -86,6 +86,27 @@ export class UI {
 
   cancelAsk() {
     this.asking?.(null);
+  }
+
+  /** The before and after, large: both figures are counts from the backend's probe replies. */
+  proof(first, { before, after }) {
+    const line = (lead, n, rest, cls) => h('p', { class: cls }, h('span', {}, lead), h('strong', {}, String(n)), h('span', {}, rest));
+    const said = (n) => (n === 1 ? 'answer led to them' : 'answers led to them');
+    $('#proof').replaceChildren(
+      line(`Before: Meko was asked for ${first}’s name, phone and email.`, before, said(before), 'before'),
+      line('After the wash: the same questions again.', after, after === 1 ? 'answer still leads to them' : 'answers lead to them now', 'after'),
+    );
+    $('#proof').hidden = false;
+    this.announce(`${before} ${said(before)} before the erasure; ${after} after it.`);
+  }
+
+  proofAfter() {
+    $('#proof .after')?.classList.add('on');
+  }
+
+  clearProof() {
+    $('#proof').hidden = true;
+    $('#proof').replaceChildren();
   }
 
   waiting(text) {
@@ -223,10 +244,10 @@ export class UI {
       item.state === 'washed'
         ? h('p', {}, 'Deleted. The blank sheet marks where it hung; Meko no longer returns it.')
         : [
-            h('h3', {}, item.state === 'sealed' ? 'What a reader gets now' : 'What a reader gets'),
-            h('p', { class: 'quote' }, item.shown || 'Nothing: the key for this draft was destroyed.'),
             h('h3', {}, 'What Meko actually holds'),
             h('p', { class: 'stored' }, item.stored.length > 420 ? `${item.stored.slice(0, 420)}…` : item.stored),
+            h('h3', {}, item.state === 'sealed' ? 'Reader’s view: what a reader gets now' : 'Reader’s view: what a reader gets'),
+            h('p', { class: 'quote' }, item.shown || 'Nothing: the key for this draft was destroyed.'),
           ],
       h(
         'dl',

@@ -24,8 +24,9 @@
         </div>
       </section>
       <div id="lower" hidden>
-        <div id="action" role="group" aria-labelledby="ask-quote" tabindex="-1"></div>
+        <p id="waiting" role="status" hidden></p>
         <div id="caption" aria-live="polite"></div>
+        <div id="action" role="group" aria-labelledby="ask-quote" tabindex="-1"></div>
         <ol id="scenes" aria-label="Scenes"></ol>
       </div>
       <aside id="browse" hidden aria-label="Everything in the room">
@@ -42,11 +43,13 @@
         <button type="button" id="skip">Explore</button>
       </nav>
       <nav id="prefs" aria-label="Sound and view">
+        <button type="button" id="lens" aria-pressed="false">Show reader’s view</button>
         <button type="button" id="sound" aria-pressed="false">Sound off</button>
         <button type="button" id="flat">Flat view</button>
       </nav>
       <ul id="room-text" class="sr" aria-label="Prints in the room"></ul>
-      <p id="waiting" role="status" hidden></p>
+      <p id="lens-note" hidden><strong>Reader’s view.</strong> Tokens turned back with the vault. Meko holds only the tokens.</p>
+      <div id="proof" hidden aria-hidden="true"></div>
       <p id="announce" class="sr" aria-live="assertive"></p>
       <div id="error" role="alertdialog" aria-label="Something failed" aria-describedby="error-text" aria-modal="true" hidden></div>
       <form id="pair" hidden></form>

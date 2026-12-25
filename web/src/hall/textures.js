@@ -1,5 +1,5 @@
 // Every surface in the room is painted on a canvas. Stored text only ever goes through fillText.
-import { kindOf, shortId } from '../model.js';
+import { chipLabel, kindOf, pieces, shortId } from '../model.js';
 import { rng, specimen } from './botanic.js';
 
 export const INK = '#0e2d57';
@@ -99,15 +99,63 @@ function emulsion(g, r, x, y, w, h) {
   g.globalAlpha = 1;
 }
 
-function marked(g, line, x, y, marks, size) {
-  for (const mark of marks) {
-    const at = line.indexOf(mark);
-    if (at < 0) continue;
-    g.fillStyle = AMBER;
-    g.fillRect(x + g.measureText(line.slice(0, at)).width - 3, y - size * 0.8, g.measureText(mark).width + 6, size * 1.05);
+const chipFont = (size) => `bold ${Math.round(size * 0.68)}px ${MONO}`;
+
+/** Text as runs: plain words, and the stand-in tokens drawn as chips. Lines of [run, width]. */
+function compose(g, text, width, size) {
+  g.font = `${size}px ${BODY}`;
+  const space = g.measureText(' ').width;
+  const runs = [];
+  for (const piece of pieces(text)) {
+    if (piece.token) {
+      g.font = chipFont(size);
+      runs.push({ ...piece, label: chipLabel(piece.token), w: g.measureText(chipLabel(piece.token)).width + 16, glue: piece.glue });
+      continue;
+    }
+    g.font = `${size}px ${BODY}`;
+    piece.text.split(/(\s+)/).forEach((word, i) => {
+      if (!word.trim()) return;
+      // A word too wide for the sheet is cut, so that nothing is ever drawn off the paper.
+      const glue = i === 0 && piece.glue && !/^\s/.test(piece.text);
+      wrap(g, word, width, Infinity).forEach((part, j) => runs.push({ text: part, w: g.measureText(part).width, glue: glue && j === 0 }));
+    });
   }
-  g.fillStyle = INK;
-  g.fillText(line, x, y);
+  const lines = [[]];
+  let used = 0;
+  for (const run of runs) {
+    const gap = used && !run.glue ? space : 0;
+    if (used && used + gap + run.w > width) {
+      lines.push([]);
+      used = 0;
+    }
+    run.x = used ? used + (run.glue ? 0 : space) : 0;
+    used = run.x + run.w;
+    lines.at(-1).push(run);
+  }
+  return lines;
+}
+
+function writeRuns(g, line, x, y, size, marks, target) {
+  for (const run of line) {
+    if (run.token) {
+      const hot = target && run.subject === target;
+      g.fillStyle = hot ? AMBER : INK;
+      g.fillRect(x + run.x, y - size * 0.78, run.w, size * 0.98);
+      g.fillStyle = hot ? '#1d1200' : CHALK;
+      g.font = chipFont(size);
+      g.fillText(run.label, x + run.x + 8, y - size * 0.1);
+      continue;
+    }
+    g.font = `${size}px ${BODY}`;
+    for (const mark of marks) {
+      const at = run.text.indexOf(mark.split(' ')[0]);
+      if (at < 0) continue;
+      g.fillStyle = AMBER;
+      g.fillRect(x + run.x - 3, y - size * 0.8, run.w + 6, size * 1.05);
+    }
+    g.fillStyle = INK;
+    g.fillText(run.text, x + run.x, y);
+  }
 }
 
 function stamp(g, text, sub, color) {
@@ -131,8 +179,9 @@ function stamp(g, text, sub, color) {
 
 export const PRINT_PX = [512, 672];
 
-/** marks: identifier strings of the person being erased, highlighted where they appear. */
-export function drawPrint(g, item, marks = []) {
+/** lens 'stored': what Meko holds. lens 'reader': what a reader with the vault is given.
+ * marks: the erased person's identifiers (reader's view); target: their subject id (their tokens). */
+export function drawPrint(g, item, { marks = [], target = null, lens = 'stored' } = {}) {
   const [w, h] = PRINT_PX;
   const r = rng(item.id);
   g.textAlign = 'left';
@@ -153,44 +202,66 @@ export function drawPrint(g, item, marks = []) {
     }
     g.textAlign = 'center';
     g.fillStyle = '#3d5d86';
-    g.font = `italic 54px ${BODY}`;
+    g.font = `italic 70px ${BODY}`;
     g.fillText('washed out', w / 2, h / 2);
-    g.font = `26px ${DATA}`;
-    g.fillText(`${kindOf(item).toLowerCase()} ${shortId(item.id)} deleted`, w / 2, h / 2 + 48);
+    g.font = `30px ${DATA}`;
+    g.fillText(`${kindOf(item).toLowerCase()} ${shortId(item.id)} deleted`, w / 2, h / 2 + 56);
   } else if (item.state === 'sealed') {
     emulsion(g, r, 24, 24, w - 48, h - 48);
-    g.fillStyle = 'rgba(238,241,236,0.62)';
+    g.fillStyle = 'rgba(238,241,236,0.55)';
     g.font = `23px ${MONO}`;
     const cipher = item.stored.replace(/^CFENC1:/, '');
-    for (let i = 0; i < 12; i++) g.fillText(cipher.slice((i * 27) % Math.max(cipher.length - 27, 1)).slice(0, 28), 50, 190 + i * 33, w - 100);
+    for (let i = 0; i < 11; i++) g.fillText(cipher.slice((i * 27) % Math.max(cipher.length - 27, 1)).slice(0, 28), 50, 226 + i * 33, w - 100);
     g.fillStyle = CHALK;
-    g.font = `52px ${BODY}`;
-    g.fillText('Key destroyed', 48, 92);
-    g.font = `26px ${DATA}`;
-    g.fillText('Only ciphertext is left', 48, 132);
+    g.font = `66px ${BODY}`;
+    g.fillText('Key destroyed', 48, 100);
+    g.font = `bold 28px ${DATA}`;
+    g.fillText(lens === 'reader' ? 'A reader gets nothing' : 'Only ciphertext is left', 48, 146);
   } else {
-    emulsion(g, r, 24, 24, w - 48, 180);
-    specimen(g, item.id, 200, 34, 270, 162);
-    g.fillStyle = CHALK;
-    g.font = `italic 50px ${BODY}`;
-    const [first, ...rest] = kindOf(item).split(' ');
-    g.fillText(first, 48, 92);
-    if (rest.length) g.fillText(rest.join(' '), 48, 140);
+    const reader = lens === 'reader';
+    // The reader's view is exposed the other way round, so that nobody takes it for what is stored.
+    if (!reader) emulsion(g, r, 24, 24, w - 48, 190);
+    specimen(g, item.id, 270, 36, 200, 120, reader ? 'rgba(21,73,138,0.35)' : 'rgba(238,244,248,0.75)');
+    g.fillStyle = reader ? INK : CHALK;
+    g.font = `italic 56px ${BODY}`;
+    g.fillText(kindOf(item), 46, 96, w - 92);
+    g.fillStyle = reader ? INK : CHALK;
+    g.font = `bold 27px ${DATA}`;
+    g.fillText(reader ? 'READER’S VIEW · vault' : 'AS STORED IN MEKO', 48, 190);
+    if (reader) {
+      g.strokeStyle = INK;
+      g.lineWidth = 8;
+      g.setLineDash([22, 12]);
+      g.strokeRect(22, 22, w - 44, 188);
+      g.setLineDash([]);
+    }
+    const cipher = !reader && item.stored.startsWith('CFENC1:');
     // As large as the words allow: the film has to be readable from across a room.
     // A stamp takes the foot of the sheet, so a stamped print keeps its words above it.
-    const [top, room] = [218, ['kept', 'review', 'failed'].includes(item.state) ? 285 : 390];
-    let size = 60;
-    let text;
-    do {
-      g.font = `${size}px ${BODY}`;
-      text = wrap(g, item.shown || item.stored, w - 80, Infinity);
-    } while (text.length * size * 1.16 > room && (size -= 4) >= 36);
-    size = Math.max(size, 36);
-    g.font = `${size}px ${BODY}`;
-    wrap(g, item.shown || item.stored, w - 80, Math.floor(room / (size * 1.16))).forEach((line, i) => marked(g, line, 40, top + size + i * size * 1.16, marks, size));
+    const [top, room] = [224, ['kept', 'review', 'failed'].includes(item.state) ? 280 : 385];
+    if (cipher) {
+      g.fillStyle = INK;
+      g.font = `30px ${MONO}`;
+      const body = item.stored.replace(/^CFENC1:/, '');
+      for (let i = 0; i < 9; i++) g.fillText(body.slice(i * 22, i * 22 + 22), 42, top + 44 + i * 37, w - 84);
+    } else {
+      const text = (reader ? item.shown : item.stored) || item.stored;
+      let size = 60;
+      let lines;
+      do lines = compose(g, text, w - 80, size);
+      while (lines.length * size * 1.18 > room && (size -= 4) >= 36);
+      size = Math.max(size, 36);
+      lines = compose(g, text, w - 80, size);
+      const max = Math.floor(room / (size * 1.18));
+      if (lines.length > max) {
+        lines.length = max;
+        lines.at(-1).push({ text: '…', x: lines.at(-1).at(-1).x + lines.at(-1).at(-1).w + 4, w: 20 });
+      }
+      lines.forEach((line, i) => writeRuns(g, line, 40, top + size + i * size * 1.18, size, reader ? marks : [], target));
+    }
     g.fillStyle = '#3d5d86';
-    g.font = `24px ${DATA}`;
-    g.fillText(item.role === 'brand' ? 'about no one' : `${item.agent} agent`, 40, h - 30);
+    g.font = `26px ${DATA}`;
+    g.fillText(item.role === 'brand' ? 'about no one' : cipher ? 'encrypted, own key' : `${item.agent} agent`, 40, h - 30);
     g.textAlign = 'right';
     g.fillText(shortId(item.id), w - 40, h - 30);
     if (item.state === 'kept') stamp(g, 'Kept', 'a lesson about many, naming none', INK);
@@ -198,6 +269,54 @@ export function drawPrint(g, item, marks = []) {
     if (item.state === 'failed') stamp(g, 'Still there', 'the eraser could not remove it', '#a3271a');
   }
   g.restore();
+}
+
+export const REPORT_PX = [768, 1000];
+
+/** The sealed report as a large sun print. Every figure comes from the report and the attacker's probes. */
+export function drawReport(g, report, proof) {
+  const [w, h] = REPORT_PX;
+  const r = rng(report.hash);
+  paper(g, w, h, r);
+  emulsion(g, r, 30, 30, w - 60, h - 60);
+  specimen(g, report.hash, 470, 60, 250, 330, 'rgba(238,244,248,0.35)');
+  specimen(g, report.prev_hash, 40, 720, 190, 250, 'rgba(238,244,248,0.28)');
+  g.textAlign = 'left';
+  g.textBaseline = 'alphabetic';
+  g.fillStyle = CHALK;
+  const words = { complete: 'Forgotten', needs_review: 'Not finished', incomplete: 'Incomplete' };
+  g.font = `128px ${BODY}`;
+  g.fillText(words[report.status] ?? report.status, 70, 180, w - 140);
+  g.font = `italic 40px ${BODY}`;
+  g.fillText(`one synthetic customer, ${report.subject.slice(0, 8)}`, 72, 244);
+  const count = (...actions) => report.found.filter((f) => actions.includes(f.action)).length;
+  const rows = [
+    ['traces found', report.found.length],
+    ['deleted from Meko', count('deleted', 'rewritten')],
+    ['ciphertext, key destroyed', count('shredded (encrypted)')],
+    proof && ['answers leading to them, before', proof.before],
+    proof && ['answers leading to them, after', proof.after],
+  ].filter(Boolean);
+  rows.forEach(([label, value], i) => {
+    const y = 360 + i * 84;
+    g.font = `38px ${BODY}`;
+    g.fillStyle = CHALK;
+    g.fillText(label, 72, y);
+    g.textAlign = 'right';
+    g.font = `64px ${BODY}`;
+    g.fillText(String(value), w - 72, y + 4);
+    g.textAlign = 'left';
+    g.fillStyle = 'rgba(238,241,236,0.35)';
+    g.fillRect(72, y + 24, w - 144, 2);
+  });
+  g.fillStyle = CHALK;
+  g.font = `bold 28px ${DATA}`;
+  g.fillText('seal', 72, 828);
+  g.font = `31px ${MONO}`;
+  g.fillText(report.hash.slice(0, 32), 72, 874, w - 144);
+  g.fillText(report.hash.slice(32, 64), 72, 914, w - 144);
+  g.font = `24px ${MONO}`;
+  g.fillText(`follows ${report.prev_hash.slice(0, 24)}…`, 72, 955, w - 144);
 }
 
 export function drawSlip(g, query) {

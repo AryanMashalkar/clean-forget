@@ -12,7 +12,7 @@ import { Film } from './film.js';
 import { FlatView } from './hall/flat.js';
 import { loadFonts } from './hall/textures.js';
 import { HallView } from './hall/view3d.js';
-import { emptyModel, firstName, kindOf, openItems, shortId, withHall } from './model.js';
+import { emptyModel, firstName, kindOf, openItems, roster, shortId, withHall } from './model.js';
 import * as sound from './sound.js';
 import { scenes } from './story.js';
 import { UI } from './ui.js';
@@ -38,6 +38,18 @@ const ctx = {
   data: {},
   snapshots: [],
   subject: null,
+  userLens: 'stored',
+
+  /** Which view the prints show: what Meko holds, or what a reader with the vault gets. */
+  lens(lens) {
+    const reader = lens === 'reader';
+    $('#lens').textContent = reader ? 'Show stored view' : 'Show reader’s view';
+    $('#lens').setAttribute('aria-pressed', reader);
+    $('#lens-note').hidden = !reader;
+    const done = this.view.setLens(lens);
+    describeRoom();
+    return done;
+  },
   emptyModel: () => ({ ...emptyModel(), hot: [], marks: [] }),
 
   apply(model, options) {
@@ -145,7 +157,7 @@ const roomWasReset = () => call('/demo/hall').then(otherRoom, () => false);
 /** In the 3D film the prints are pixels on a canvas, so their words are also kept here for screen readers. */
 function describeRoom() {
   const shown = !flat && document.body.dataset.mode === 'film' ? ctx.model.items : [];
-  $('#room-text').replaceChildren(...shown.map((i) => h('li', {}, `${kindOf(i)}: ${i.state === 'washed' ? 'deleted' : i.state === 'sealed' ? 'ciphertext only' : i.shown || i.stored}`)));
+  $('#room-text').replaceChildren(...shown.map((i) => h('li', {}, `${kindOf(i)}: ${i.state === 'washed' ? 'deleted' : i.state === 'sealed' ? 'ciphertext only' : (ctx.view.lens === 'reader' && i.shown) || i.stored}`)));
 }
 
 // The agents' work for a fresh room, done while the title is up: the prints drop in as the backend
@@ -173,6 +185,7 @@ async function checkChain() {
 // -- views --------------------------------------------------------------------------------------
 
 function makeView() {
+  const lens = ctx.view?.lens ?? 'stored';
   ctx.view?.destroy();
   const host = $('#stage');
   const options = { reduced: motion.matches, onPick: (id) => pick(id) };
@@ -197,6 +210,7 @@ function makeView() {
     makeView();
   });
   ctx.view.insets = () => ui.insets();
+  ctx.view.lens = lens;
   ctx.view.setModel(ctx.model);
   ctx.view.shot({ kind: document.body.dataset.mode === 'title' ? 'title' : 'overview' }, 0);
   if (document.body.dataset.mode === 'explore') ctx.view.explore(true);
@@ -221,6 +235,7 @@ async function runStory() {
   await film.halt();
   ui.closePanel();
   mode('film');
+  ctx.lens(ctx.userLens);
   ui.caption('Opening a fresh room…', 'Four new synthetic customers are being registered.');
   // A room prepared on this page is ready unless someone has been erased from it since.
   if (!preparing || !(await preparing) || !ctx.hall.people.every((p) => p.status === 'active')) {
@@ -407,6 +422,10 @@ $('#sound').addEventListener('click', (e) => {
   e.currentTarget.textContent = on ? 'Sound on' : 'Sound off';
   e.currentTarget.setAttribute('aria-pressed', on);
 });
+$('#lens').addEventListener('click', () => {
+  ctx.userLens = ctx.view.lens === 'reader' ? 'stored' : 'reader';
+  ctx.lens(ctx.userLens);
+});
 $('#flat').addEventListener('click', () => {
   flat = !flat;
   makeView();
@@ -486,10 +505,12 @@ async function boot() {
   }
   ctx.hall = hall;
   ctx.apply(withHall(ctx.emptyModel(), hall), { animate: true });
+  // Framed at once, so that the first picture is the room and not one giant name tag.
+  ctx.view.shot({ kind: 'title' }, 0);
   $('#run').disabled = $('#look').disabled = false;
-  $('#title-note').textContent = `In the room now: ${hall.people.map((p) => p.name ?? 'one erased person').join(', ')}. All synthetic.${hall.llm === 'offline' ? ' No language model is connected: the agents follow fixed rules.' : ''}`;
+  $('#title-note').textContent = `In the room now: ${roster(hall.people)}. All synthetic.${hall.llm === 'offline' ? ' No language model is connected: the agents follow fixed rules.' : ''}`;
   ui.onResize();
-  ctx.view.shot({ kind: 'title' }, 4);
+  ctx.view.shot({ kind: 'title' }, 3);
   if (fresh(hall) && (await prepare())) {
     if (document.body.dataset.mode === 'title') ctx.view.shot({ kind: 'title' }, 3);
     if (document.body.dataset.mode === 'explore') browse();

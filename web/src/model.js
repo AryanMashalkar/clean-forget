@@ -130,6 +130,51 @@ export function washStory(report, already = new Set()) {
 
 export const sum = (list, key) => list.reduce((total, entry) => total + entry[key], 0);
 
+const TOKEN = /\[(s_[0-9a-f]+):([a-z_]+)\]/g;
+
+/** Stored text cut into plain stretches and stand-in tokens, so that tokens can be drawn as what they are.
+ * glue: no space before it in the original. */
+export function pieces(text) {
+  const out = [];
+  let at = 0;
+  for (const m of String(text).matchAll(TOKEN)) {
+    if (m.index > at) out.push({ text: text.slice(at, m.index), glue: true });
+    out.push({ token: m[0], subject: m[1], kind: m[2], glue: m.index === 0 || !/\s/.test(text[m.index - 1]) });
+    at = m.index + m[0].length;
+  }
+  if (at < String(text).length) out.push({ text: text.slice(at), glue: at > 0 });
+  return out;
+}
+
+/** The records of ids in the order a thread runs: each after what it was made from. */
+export function lineageOrder(items, ids) {
+  const byId = new Map(items.map((i) => [i.id, i]));
+  const wanted = new Set(ids);
+  const out = [];
+  const seen = new Set();
+  const follow = (id) => {
+    if (seen.has(id) || !wanted.has(id)) return;
+    // Everything it was made from comes first.
+    seen.add(id);
+    byId.get(id)?.parents.forEach(follow);
+    out.push(id);
+    ids.filter((child) => byId.get(child)?.parents.includes(id)).forEach(follow);
+  };
+  ids.forEach(follow);
+  return out;
+}
+
+/** A token, shortened to fit a print: [s_b1c3…:name]. */
+export const chipLabel = (token) => token.replace(/\[s_([0-9a-f]{4})[0-9a-f]*:/, '[s_$1…:');
+
+/** Who is in the room, in words: names, and how many have been erased. */
+export function roster(people) {
+  const names = people.map((p) => p.name).filter(Boolean);
+  const gone = people.length - names.length;
+  if (gone) names.push(`${['one', 'two', 'three', 'four'][gone - 1] ?? gone} erased customer${gone > 1 ? 's' : ''}`);
+  return names.join(', ');
+}
+
 export const shortId = (id) => id.replaceAll('-', '').slice(0, 6);
 
 export function plural(n, one, many = `${one}s`) {

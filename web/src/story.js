@@ -1,6 +1,6 @@
 // The film: nine scenes. Each asks the backend once (act), then shows what came back (play).
 import { chime, knock } from './sound.js';
-import { attackSentence, firstName, kindOf, openItems, plural, rawNameCount, setStates, shortId, stateFor, sum, unfinished, washStory, withHall } from './model.js';
+import { attackSentence, firstName, kindOf, lineageOrder, openItems, pieces, plural, rawNameCount, setStates, shortId, stateFor, sum, unfinished, washStory, withHall } from './model.js';
 
 const WISHES = ['a morning call', 'a WhatsApp discount', 'the premium renewal', 'a festival email'];
 const QUESTION = 'who prefers mornings, discounts or renewal?';
@@ -22,13 +22,13 @@ async function probe(ctx, key) {
 export const scenes = [
   {
     name: 'Room',
-    dwell: 5,
+    dwell: 2,
     async play(ctx) {
       const hall = ctx.data.Notes ? { ...ctx.hall, items: ctx.hall.items.filter((i) => i.role === 'brand') } : ctx.hall;
       ctx.apply({ ...withHall(ctx.emptyModel(), hall), target: null, safelight: false, hot: [], marks: [] });
       await ctx.view.shot({ kind: 'low' }, 0);
       ctx.ui.caption('Four customers, one shared memory.', 'A team of AI agents markets to these people. Each line in this room holds what the team remembers about one of them. All four are invented for this demo.');
-      await ctx.view.shot({ kind: 'overview' }, 5);
+      await ctx.view.shot({ kind: 'overview' }, 4);
     },
   },
   {
@@ -64,18 +64,25 @@ export const scenes = [
       const raw = rawNameCount(ctx.model);
       ctx.ui.caption(
         'The research agent writes down every call.',
-        'Before a note reaches Meko, the team’s shared memory, names and phone numbers are swapped for stand-in tokens.',
+        'Before a note reaches Meko, the team’s shared memory, names and phone numbers are swapped for stand-in tokens. Each print shows the note as Meko holds it.',
         [`${calls(ctx.model.items.length)} in Meko now`, `${raw} of them hold a raw name, phone or email`],
       );
-      await ctx.clock.wait(5);
+      await ctx.clock.wait(4.5);
       const who = person(ctx);
-      ctx.ui.caption(`This is ${who.name}’s line.`, 'A call note, a memory, a field note, and a follow-up that never says who it is about. The thread remembers that it came from them.');
-      await ctx.view.shot({ kind: 'ids', ids: rowIds(ctx) });
+      // Near enough to read the tokens: the call note and the memory made from it.
+      const close = ctx.model.items.filter((i) => rowIds(ctx).includes(i.id) && pieces(i.stored).some((p) => p.token)).map((i) => i.id).slice(0, 2);
+      ctx.ui.caption(`This is ${who.name}’s line.`, 'Where the name and phone number were, Meko has only tokens. (The name tags are this demo’s roster, read from the vault.)');
+      await ctx.view.shot({ kind: 'ids', ids: close.length ? close : rowIds(ctx) }, 2.2);
+      await ctx.clock.wait(1.8);
+      ctx.ui.caption('The reader’s view.', 'An agent allowed to read gets the values back: the vault turns each token into what it stands for. Meko itself does not change.');
+      await ctx.lens('reader');
+      await ctx.clock.wait(2);
+      await ctx.lens(ctx.userLens);
     },
   },
   {
     name: 'Campaign',
-    dwell: 7,
+    dwell: 3,
     async act(ctx) {
       ctx.ui.caption('Two more agents build a campaign…', 'Segmentation picks the notes, copy writes from them.');
       const result = await ctx.once('campaign', () => ctx.api('/campaigns', { question: QUESTION }));
@@ -95,13 +102,13 @@ export const scenes = [
           : 'One agent picks who to reach; another writes a lesson and a message. Every thread records what was made from what.',
         [`${plural(result.sources, 'note')} used`, draft?.stored.startsWith('CFENC1:') ? 'The draft is stored encrypted, under its own key' : 'Draft stored'],
       );
-      await ctx.clock.wait(4.5);
-      await ctx.view.shot({ kind: 'ids', ids: teamIds(ctx), side: -0.18 });
+      await ctx.clock.wait(2.5);
+      await ctx.view.shot({ kind: 'ids', ids: teamIds(ctx), side: -0.34 });
     },
   },
   {
     name: 'Request',
-    dwell: 6,
+    dwell: 2,
     async act(ctx) {
       // Kept in this page only, so that the attack can be replayed after the backend has forgotten them.
       ctx.memo[`who:${ctx.subject}`] ??= { ...person(ctx) };
@@ -113,8 +120,10 @@ export const scenes = [
       knock();
       ctx.apply({ ...ctx.model, target: ctx.subject, safelight: true, hot: [], marks: [who.name, who.phone, who.email] }, { animate: true });
       ctx.ui.caption(`${who.name} asks to be forgotten.`, '“Delete what you know about me.” India’s DPDP Act and Europe’s GDPR both give people that right.');
-      await ctx.view.shot({ kind: 'ids', ids: rowIds(ctx) }, 2.4);
-      await ctx.clock.wait(1.5);
+      ctx.lens(ctx.userLens);
+      await ctx.view.shot({ kind: 'ids', ids: rowIds(ctx), side: -0.36 }, 2);
+      // One long push toward what names them, while the questions fly in.
+      ctx.view.shot({ kind: 'ids', ids: rowIds(ctx).slice(0, 2), side: 0.3 }, 6);
       const leading = sum(probes, 'leading');
       ctx.ui.addFact(`Asked for their name, phone and email just now: ${plural(leading, 'answer')} still lead to them`);
       await ctx.view.volley(probes.map((p) => p.term), rowIds(ctx));
@@ -122,11 +131,12 @@ export const scenes = [
   },
   {
     name: 'Find',
-    dwell: 6,
+    dwell: 2.5,
     async act(ctx) {
       const who = ctx.memo[`who:${ctx.subject}`];
       ctx.ui.caption('The eraser goes looking.', 'It is reading every store Meko has, following the tokens and the threads. Then it deletes, and attacks its own work.');
       ctx.view.busy(true);
+      ctx.view.shot({ kind: 'ids', ids: rowIds(ctx), side: -0.4 }, 8);
       // Drafts an earlier erasure had already sealed: this one must not claim them.
       const already = (ctx.memo[`sealed:${ctx.subject}`] ??= ctx.model.items.filter((i) => i.state === 'sealed' || i.shredded).map((i) => i.id));
       try {
@@ -141,26 +151,27 @@ export const scenes = [
       const ids = report.found.map((f) => f.id);
       const shown = ids.filter((id) => ctx.model.items.some((i) => i.id === id));
       ctx.ui.caption(`Every trace of ${firstName(ctx.memo[`who:${ctx.subject}`].name)}, one thread at a time.`, 'Including what was made from their notes without ever naming them.');
-      ctx.view.shot({ kind: 'ids', ids: shown, side: -0.12 }, 2.4);
-      await ctx.clock.wait(1.2);
-      const order = [...report.found].sort((a, b) => shown.indexOf(a.id) - shown.indexOf(b.id));
-      for (const entry of order) {
-        const item = ctx.model.items.find((i) => i.id === entry.id);
-        if (!item) continue;
-        // The whole room is too wide to read: the camera goes to each find in turn.
-        ctx.view.shot({ kind: 'ids', ids: [entry.id], side: -0.12 }, 0.8);
-        ctx.apply({ ...ctx.model, hot: [...ctx.model.hot, entry.id] }, { animate: true });
-        ctx.ui.addFact(`${kindOf(item)} ${shortId(entry.id)}: found by ${entry.found_by.join(' + ')}`);
-        await ctx.clock.wait(1.3);
-      }
+      // Source first, then what was made from it: the camera never stops on the way.
+      const order = lineageOrder(ctx.model.items, shown);
+      const byId = new Map(report.found.map((f) => [f.id, f]));
+      await ctx.view.trail(
+        order,
+        (id) => {
+          const item = ctx.model.items.find((i) => i.id === id);
+          if (!item) return;
+          ctx.apply({ ...ctx.model, hot: [...ctx.model.hot, id] }, { animate: true });
+          ctx.ui.addFact(`${kindOf(item)} ${shortId(id)}: found by ${byId.get(id).found_by.join(' + ')}`);
+        },
+        Math.min(11, 1.15 * order.length),
+      );
       const readers = [...new Set(report.exposure.map((e) => e.agent))];
-      ctx.view.shot({ kind: 'ids', ids: shown, side: -0.12 }, 1.6);
+      ctx.view.shot({ kind: 'ids', ids: shown, side: 0.42 }, 2.2);
       ctx.ui.addFact(`${plural(report.found.length, 'trace')} in all${readers.length ? `, already read by the ${readers.join(' and ')} agent${readers.length > 1 ? 's' : ''}` : ''}`);
     },
   },
   {
     name: 'Wash',
-    dwell: 8,
+    dwell: 4,
     async play(ctx) {
       const { report, hall, already } = ctx.data.Find;
       const states = new Map(report.found.map((f) => [f.id, { state: stateFor(f.action), by: f.found_by }]));
@@ -168,18 +179,16 @@ export const scenes = [
       const deleted = report.found.filter((f) => stateFor(f.action) === 'washed');
       const failed = report.found.filter((f) => stateFor(f.action) === 'failed');
       ctx.ui.caption('Washed out.', 'What can be deleted is deleted. What Meko cannot delete loses its key, and is unreadable from then on.');
-      const changing = washedIds.filter((id) => ctx.model.items.some((i) => i.id === id && stateFor(report.found.find((f) => f.id === id).action) !== 'kept'));
-      await ctx.view.shot({ kind: 'basin', count: changing.length }, 2.2);
       const next = withHall(setStates(ctx.model, states), hall);
       await ctx.apply({ ...next, hot: next.hot.filter((id) => states.get(id)?.state !== 'washed') }, { animate: true });
       const gone = deleted.filter((f) => !hall.items.some((i) => i.id === f.id)).length;
       ctx.ui.caption(failed.length || gone !== deleted.length ? 'Washed, but not all of it.' : 'Washed out.', washStory(report, new Set(already)), [`Storage read again: ${gone} of ${deleted.length} deleted records are gone`]);
-      await ctx.view.shot({ kind: 'ids', ids: washedIds.filter((id) => ctx.model.items.some((i) => i.id === id)), side: 0.2 }, 2.4);
+      await ctx.view.shot({ kind: 'ids', ids: washedIds.filter((id) => ctx.model.items.some((i) => i.id === id)), side: -0.3 }, 2.4);
     },
   },
   {
     name: 'Attack',
-    dwell: 8,
+    dwell: 3,
     async act(ctx) {
       ctx.ui.caption('The attacker tries to get them back…', 'Searching for the erased person, just as before.');
       return probe(ctx, 'after');
@@ -204,7 +213,7 @@ export const scenes = [
   },
   {
     name: 'Review',
-    dwell: 4,
+    dwell: 1.5,
     async play(ctx) {
       const found = ctx.data.Find;
       const first = firstName(ctx.memo[`who:${ctx.subject}`].name);
@@ -234,10 +243,14 @@ export const scenes = [
           `The backend kept this ${item ? kindOf(item).toLowerCase() : 'record'} back because ${because(entry.why, first)}. Read it, then choose.`,
         );
         if (item) await ctx.view.shot({ kind: 'ids', ids: [entry.id] }, 2);
-        const decision = await ctx.ui.ask(item?.shown ?? entry.id, [
-          { label: `Keep it: not about ${first}`, value: 'keep', primary: true },
-          { label: 'Delete it', value: 'delete' },
-        ]);
+        const decision = await ctx.ui.ask(
+          item?.shown ?? entry.id,
+          [
+            { label: `Keep it: not about ${first}`, value: 'keep', primary: true },
+            { label: 'Delete it', value: 'delete' },
+          ],
+          item && item.stored !== item.shown ? item.stored : '',
+        );
         if (!decision) return; // left undecided: the report stays needs_review, and says so
         // No Replay or Next while the decision is on its way.
         ctx.busy(true);
@@ -253,7 +266,20 @@ export const scenes = [
         ctx.hall = room;
         ctx.busy(false);
         const next = setStates(ctx.model, new Map([[entry.id, { state: after(entry.id, decision) }]]));
-        await ctx.apply(withHall(next, ctx.hall), { animate: true });
+        if (decision === 'delete') {
+          // Their choice is the beat: in front of the camera, over the water, then the new seal.
+          ctx.ui.caption('Deleting it…', 'The backend has removed the record. Watch it wash out.');
+          await ctx.apply(withHall(next, ctx.hall), { animate: true });
+          if (ctx.story() !== story) return;
+          ctx.ui.caption('Gone.', 'A new report recording your decision has been sealed onto the chain.', [`New seal ${report.hash.slice(0, 16)}…`, `Follows ${report.prev_hash.slice(0, 16)}…`]);
+          await ctx.view.shot({ kind: 'ids', ids: [entry.id] }, 1.6);
+          await ctx.clock.wait(2.5);
+        } else {
+          ctx.ui.caption('Kept.', 'Your decision is sealed into a new report on the chain.', [`New seal ${report.hash.slice(0, 16)}…`]);
+          await ctx.apply(withHall(next, ctx.hall), { animate: true });
+          await ctx.clock.wait(2);
+        }
+        if (ctx.story() !== story) return;
       }
       ctx.ui.caption('Decided.', `A new report saying so has been added to the chain. The backend now reports: ${report.status}.${open()}`);
       await ctx.view.shot({ kind: 'overview' });
@@ -268,6 +294,17 @@ export const scenes = [
     async play(ctx, report) {
       const complete = report.status === 'complete';
       ctx.apply({ ...ctx.model, safelight: false, hot: ctx.model.hot }, { animate: true });
+      // The proof, on its own: the same questions, asked before and after.
+      const proof = ctx.data.Request && ctx.data.Attack ? { before: sum(ctx.data.Request, 'leading'), after: sum(ctx.data.Attack, 'leading') } : null;
+      if (proof) {
+        const first = firstName(ctx.memo[`who:${ctx.subject}`].name);
+        ctx.ui.caption('', '');
+        ctx.ui.proof(first, proof);
+        await ctx.clock.wait(1.8);
+        ctx.ui.proofAfter();
+        await ctx.clock.wait(3);
+        ctx.ui.clearProof();
+      }
       const open = {
         incomplete: ['The report says what failed.', 'Something could not be removed, so it is marked incomplete. The details are under “Still open”.'],
         needs_review: ['The report says what is still open.', 'It is not marked complete while anything is waiting.'],
@@ -277,9 +314,11 @@ export const scenes = [
           ? ['The report develops.', 'Sealed into a chain: change one letter of an old report and the check fails. Someone who can rewrite the whole database could redo the chain, so publish the latest seal elsewhere.']
           : (open[report.status] ?? open.needs_review)),
       );
-      ctx.showReport(report);
       chime();
-      await ctx.view.shot(ctx.view.portrait && rowIds(ctx).length ? { kind: 'ids', ids: rowIds(ctx) } : { kind: 'overview' }, 3);
+      await ctx.view.develop(report, proof);
+      await ctx.clock.wait(2.5);
+      ctx.showReport(report);
+      await ctx.view.shot({ kind: 'report' }, 1.4);
     },
   },
 ];

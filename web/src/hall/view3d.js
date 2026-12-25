@@ -5,11 +5,11 @@ import { ease } from '../clock.js';
 import { layout, PRINT } from '../layout.js';
 import { threads } from '../model.js';
 import * as sound from '../sound.js';
-import { buildRoom, texture, TROUGH_Z, WATER_Y } from './room.js';
-import { AMBER, canvas, CHALK, drawPrint, drawSlip, drawTag, PRINT_PX } from './textures.js';
+import { buildRoom, CAUSTIC, texture, TROUGH_Z, WATER_Y } from './room.js';
+import { AMBER, canvas, CHALK, drawPrint, drawReport, drawSlip, drawTag, PRINT_PX, REPORT_PX } from './textures.js';
 
 const vertexShader = `
-  uniform float time, phase, mirror, sway; varying vec2 vUv; varying float vShade, vDepth, vAbove;
+  uniform float time, phase, mirror, sway; varying vec2 vUv; varying float vShade, vDepth, vAbove; varying vec3 vWorld;
   void main(){
     vUv = uv;
     vec3 p = position;
@@ -19,36 +19,59 @@ const vertexShader = `
     vShade = .9 + uv.y*.1 + sin(uv.x*3.14159)*.04;
     vec4 world = modelMatrix*vec4(p,1.);
     vAbove = world.y - ${WATER_Y.toFixed(2)};
-    if(mirror>.5){ world.y = ${(WATER_Y * 2).toFixed(2)} - world.y; world.x += sin(world.y*7.+time*1.6)*.05; }
+    vWorld = world.xyz;
+    if(mirror>.5){ world.y = ${(WATER_Y * 2).toFixed(2)} - world.y; world.x += sin(world.y*7.+time*1.6)*.07 + sin(world.y*17.-time*2.3)*.025; }
     vec4 view = viewMatrix*world;
     vDepth = -view.z;
     gl_Position = projectionMatrix*view;
   }`;
 
 const fragmentShader = `
-  uniform sampler2D map, next; uniform float blend, glow, dim, mirror, time, opacity;
-  varying vec2 vUv; varying float vShade, vDepth, vAbove;
+  uniform sampler2D map, next; uniform float blend, wipe, glow, sweep, warm, wet, dim, mirror, time, opacity;
+  varying vec2 vUv; varying float vShade, vDepth, vAbove; varying vec3 vWorld;
   float hash(vec2 p){ return fract(sin(dot(p,vec2(41.3,289.1)))*43758.5453); }
   float noise(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.-2.*f);
     return mix(mix(hash(i),hash(i+vec2(1,0)),f.x), mix(hash(i+vec2(0,1)),hash(i+1.),f.x), f.y); }
+  ${CAUSTIC}
   void main(){
     vec4 a = texture2D(map, vUv);
     if(a.a < .5 || (mirror>.5 && vAbove < 0.)) discard;
     vec3 col = a.rgb;
     if(blend > 0.){
-      float n = noise(vUv*vec2(5.,7.))*.65 + noise(vUv*19.)*.35;
-      float front = blend*1.5 - .25;
-      float done = smoothstep(n-.06, n+.06, front);
-      col = mix(col, texture2D(next, vUv).rgb, done);
-      col = mix(col, vec3(.08,.29,.55), (1.-smoothstep(0.,.16,abs(n-front)))*.85);
+      if(wipe > .5){
+        // The reader's view is developed from the top down, behind a bright edge.
+        float line = 1.08 - blend*1.16;
+        col = mix(col, texture2D(next, vUv).rgb, smoothstep(line-.01, line+.01, vUv.y));
+        col += vec3(.75,.88,1.)*(1.-smoothstep(0.,.045,abs(vUv.y-line)));
+      } else {
+        float n = noise(vUv*vec2(5.,7.))*.65 + noise(vUv*19.)*.35;
+        float front = blend*1.5 - .25;
+        float done = smoothstep(n-.06, n+.06, front);
+        col = mix(col, texture2D(next, vUv).rgb, done);
+        col = mix(col, vec3(.08,.29,.55), (1.-smoothstep(0.,.16,abs(n-front)))*.85);
+      }
+    }
+    // Wet rag paper goes dark and blue from the water up, with a ragged tide mark.
+    if(wet > 0.){
+      float tide = wet*1.15 + (noise(vUv*vec2(9.,3.))-.5)*.14;
+      col *= mix(vec3(1.), vec3(.6,.72,.86), (1.-smoothstep(tide-.04, tide+.02, vUv.y))*min(1.,wet*3.));
+      col += vec3(.2)*pow(max(0.,sin(vUv.x*31.+noise(vUv*6.)*5.)),24.)*smoothstep(.0,.6,1.-vUv.y)*wet;
     }
     col *= vShade;
+    // Safelight: warm on the person asking, falling off toward the foot of the sheet.
+    col *= mix(vec3(1.), vec3(1.09,.96,.78)*(.86+.2*vUv.y), warm);
+    col += vec3(.16,.3,.45)*caustic(vWorld.xy*2.2, time)*smoothstep(2.6,0.,vAbove)*.5;
     float edge = min(min(vUv.x, 1.-vUv.x)*${PRINT.w.toFixed(2)}, min(vUv.y, 1.-vUv.y)*${PRINT.h.toFixed(2)});
-    col = mix(col, vec3(1.,.68,.17), glow*(1.-smoothstep(.035,.085,edge)));
-    col = mix(col, vec3(.05,.17,.34), dim);
+    col = mix(col, vec3(1.,.68,.17), glow*(1.-smoothstep(.04,.095,edge)));
+    // Found: one amber sweep across the sheet, not a dissolve.
+    if(sweep > 0. && sweep < 1.){
+      float d = abs((vUv.x+vUv.y)*.5 - (sweep*1.4-.2));
+      col = mix(col, vec3(1.,.74,.24), (1.-smoothstep(0.,.13,d))*.8);
+    }
+    col = mix(col, vec3(.05,.15,.3), dim);
     float alpha = opacity;
-    if(mirror>.5) alpha *= .55;
-    col = mix(col, vec3(.06,.2,.4), smoothstep(26.,62.,vDepth));
+    if(mirror>.5) alpha *= .62;
+    col = mix(col, vec3(.06,.2,.4), smoothstep(30.,70.,vDepth));
     gl_FragColor = vec4(col, alpha);
   }`;
 
@@ -63,6 +86,7 @@ const threadShader = {
     }`,
 };
 
+const REPORT_AT = [0, 3.3, 4.6];
 const HANG = new THREE.PlaneGeometry(PRINT.w, PRINT.h, 10, 12).translate(0, -PRINT.h / 2, 0);
 const PEG = new THREE.BoxGeometry(0.075, 0.24, 0.09);
 const SLIP = new THREE.PlaneGeometry(1.28, 0.28);
@@ -104,6 +128,12 @@ export class HallView {
     this.spec = { kind: 'overview' };
     this.dirty = true;
     this.slow = 0;
+    this.lens = 'stored';
+    this.held = 0;
+    this.sheet = null;
+    this.drips = [];
+    this.dripGeometry = new THREE.PlaneGeometry(0.028, 0.13);
+    this.dripMaterial = new THREE.MeshBasicMaterial({ color: '#cfe6fb', transparent: true, opacity: 0.85 });
 
     this.controls = new OrbitControls(this.camera, this.canvas);
     this.controls.enabled = false;
@@ -145,6 +175,7 @@ export class HallView {
   }
 
   destroy() {
+    this.clearReport();
     this.observer.disconnect();
     this.controls.dispose();
     this.renderer.dispose();
@@ -176,22 +207,28 @@ export class HallView {
   // -- prints ---------------------------------------------------------------------------------
 
   face(item, model) {
-    const marks = model.hot.includes(item.id) ? model.marks : [];
     const [source, g] = canvas(...PRINT_PX);
-    drawPrint(g, item, marks);
+    drawPrint(g, item, { marks: model.hot.includes(item.id) ? model.marks : [], target: model.target, lens: this.lens });
     const t = texture(source);
     return { key: this.faceKey(item, model), t };
   }
 
   faceKey(item, model) {
-    return [item.state, item.shown, item.stored, model.hot.includes(item.id) ? model.marks.join() : ''].join('|');
+    return [item.state, item.shown, item.stored, this.lens, model.target, model.hot.includes(item.id) ? model.marks.join() : ''].join('|');
+  }
+
+  /** Show what Meko holds ('stored') or what a reader with the vault is given ('reader'). */
+  setLens(lens, animate = true) {
+    if (lens === this.lens) return Promise.resolve();
+    this.lens = lens;
+    return this.model ? this.setModel(this.model, { animate }) : Promise.resolve();
   }
 
   createPrint(item, model) {
     const { key, t } = this.face(item, model);
     const uniforms = {
       time: this.time, phase: { value: (this.prints.size * 1.7) % 6.28 }, mirror: { value: 0 }, sway: { value: this.reduced ? 0 : 1 },
-      map: { value: t }, next: { value: t }, blend: { value: 0 }, glow: { value: 0 }, dim: { value: 0 }, opacity: { value: 1 },
+      map: { value: t }, next: { value: t }, blend: { value: 0 }, wipe: { value: 0 }, sweep: { value: 0 }, warm: { value: 0 }, wet: { value: 0 }, glow: { value: 0 }, dim: { value: 0 }, opacity: { value: 1 },
     };
     const material = new THREE.ShaderMaterial({ uniforms, vertexShader, fragmentShader, side: THREE.DoubleSide, transparent: true });
     const mesh = new THREE.Mesh(HANG, material);
@@ -210,12 +247,13 @@ export class HallView {
       return peg;
     });
     this.scene.add(mesh, mirror);
-    return { mesh, mirror, pegs, uniforms, key, item, home: new THREE.Vector3(), away: false };
+    return { mesh, mirror, pegs, uniforms, key, item, lens: this.lens, home: new THREE.Vector3(), away: false };
   }
 
   redraw(print, item, model) {
     const { key, t } = this.face(item, model);
     print.key = key;
+    print.lens = this.lens;
     print.uniforms.next.value = t;
     return (seconds) =>
       this.clock.tween(seconds, (v) => (print.uniforms.blend.value = v), ease.linear).then(() => {
@@ -234,9 +272,33 @@ export class HallView {
     return new THREE.Vector3((i - row * cols - (inRow - 1) / 2) * 1.66, WATER_Y + 1.62 + row * 1.45, TROUGH_Z + 0.15 - row * 1.1);
   }
 
-  /** Take the prints down to the water, let them change there one by one, and hang them back. */
+  /** Water running off a sheet. */
+  drip(mesh, count = 7) {
+    for (let i = 0; i < count; i++) {
+      const drop = new THREE.Mesh(this.dripGeometry, this.dripMaterial);
+      const x = mesh.position.x + (((i * 0.618) % 1) - 0.5) * PRINT.w * 0.9;
+      const from = mesh.position.y - PRINT.h * Math.cos(mesh.rotation.x) + 0.05;
+      const z = mesh.position.z - PRINT.h * Math.sin(mesh.rotation.x) + 0.03;
+      drop.visible = false;
+      this.scene.add(drop);
+      this.clock
+        .tween(0.55, (v) => {
+          drop.visible = true;
+          drop.position.set(x, from + (WATER_Y - from) * v * v, z);
+        }, ease.linear, i * 0.17)
+        .then(() => {
+          if (i % 2 === 0) this.room.splash(x, z, 0.3);
+          this.scene.remove(drop);
+        });
+    }
+  }
+
+  /** Take the prints down to the water, let them change there one by one, and hang them back.
+   * The camera goes with them, whoever asked for the change. */
   async wash(changes, model) {
     const clock = this.clock;
+    const framed = this.shot({ kind: 'basin', count: changes.length }, 1.6);
+    sound.water();
     const flights = changes.map(({ print, item }, i) => {
       print.away = true;
       const change = this.redraw(print, item, model);
@@ -249,22 +311,30 @@ export class HallView {
       };
       return { print, change, float, down: move(from, float, 1, (v) => -0.72 * v), back: () => move(float, print.home, 0.6, (v) => -0.72 * (1 - v)) };
     });
-    await Promise.all(flights.map((f, i) => clock.tween(1.5, f.down, ease.inOut, i * 0.12)));
+    await Promise.all([framed, ...flights.map((f, i) => clock.tween(1.5, f.down, ease.inOut, i * 0.12))]);
     await Promise.all(
       flights.map(async (f, i) => {
-        await clock.wait(i * 0.5);
+        await clock.wait(i * 0.45);
         this.room.splash(f.float.x, f.float.z - 0.2, 0.9);
         sound.drop();
+        clock.tween(1.1, (v) => (f.print.uniforms.wet.value = v), ease.out);
         await f.change(1.9);
         this.room.splash(f.float.x + 0.25, f.float.z + 0.3, 0.6);
       }),
     );
-    await clock.wait(1.4);
-    await Promise.all(flights.map((f, i) => clock.tween(1.4, f.back(), ease.inOut, i * 0.08)));
+    await clock.wait(0.7);
+    await Promise.all(
+      flights.map((f, i) => {
+        const back = f.back();
+        clock.wait(i * 0.08 + 0.15).then(() => this.drip(f.print.mesh));
+        return clock.tween(1.4, back, ease.inOut, i * 0.08);
+      }),
+    );
     for (const { print } of flights) {
       print.away = false;
       print.mesh.position.copy(print.home);
       print.mesh.rotation.x = 0;
+      clock.tween(3, (v) => (print.uniforms.wet.value = 1 - v), ease.linear);
     }
     sound.peg();
   }
@@ -306,20 +376,30 @@ export class HallView {
       } else if (print.key !== this.faceKey(item, model)) {
         if (seconds && (item.state === 'washed' || item.state === 'sealed') && previous !== item.state) {
           washes.push({ print, item });
-        } else done.push(this.redraw(print, item, model)(seconds * 0.9));
+        } else if (print.lens !== this.lens) {
+          print.uniforms.wipe.value = 1;
+          done.push(this.redraw(print, item, model)(seconds * 1.5).then(() => (print.uniforms.wipe.value = 0)));
+        } else {
+          // A stamp develops; being found is only an amber sweep, so that dissolving stays the wash's own.
+          const stamped = previous !== item.state;
+          done.push(this.redraw(print, item, model)(stamped ? seconds * 0.9 : 0));
+        }
       }
       if (!fresh && !print.away && !washes.some((w) => w.print === print) && !print.mesh.position.equals(print.home)) {
         const from = print.mesh.position.clone();
         done.push(this.clock.tween(seconds, (v) => print.mesh.position.lerpVectors(from, print.home, v)));
       }
       const glow = model.hot.includes(item.id) && item.state !== 'washed' ? 1 : 0;
-      const dim = model.target && !item.about.includes(model.target) ? 0.55 : 0;
+      const dim = model.target && !item.about.includes(model.target) ? 0.62 : 0;
       print.pegs.forEach((p) => (p.material = model.target && item.about.includes(model.target) ? this.hotPeg : this.pegMaterial));
-      const [g0, d0] = [print.uniforms.glow.value, print.uniforms.dim.value];
-      if (g0 !== glow || d0 !== dim)
+      const warm = model.safelight && model.target && item.about.includes(model.target) ? 1 : 0;
+      const [g0, d0, w0] = [print.uniforms.glow.value, print.uniforms.dim.value, print.uniforms.warm.value];
+      if (glow && !g0 && seconds) done.push(this.clock.tween(1.1, (v) => (print.uniforms.sweep.value = v % 1), ease.linear));
+      if (g0 !== glow || d0 !== dim || w0 !== warm)
         done.push(this.clock.tween(seconds * 0.8, (v) => {
           print.uniforms.glow.value = g0 + (glow - g0) * v;
           print.uniforms.dim.value = d0 + (dim - d0) * v;
+          print.uniforms.warm.value = w0 + (warm - w0) * v;
         }));
     }
     for (const [id, print] of this.prints)
@@ -369,6 +449,17 @@ export class HallView {
       const tag = new THREE.Mesh(new THREE.PlaneGeometry(2.6, 0.52), new THREE.MeshBasicMaterial({ map: texture(source), transparent: true }));
       tag.position.set(row.x, row.y + 0.3, row.z + 0.06);
       this.rowGroup.add(tag);
+      if (row.key !== model.target) continue;
+      // A pool of safelight on the wall behind their line.
+      const [glow, gg] = canvas(128, 128);
+      const radial = gg.createRadialGradient(64, 64, 0, 64, 64, 64);
+      radial.addColorStop(0, 'rgba(255,178,60,0.34)');
+      radial.addColorStop(1, 'rgba(255,178,60,0)');
+      gg.fillStyle = radial;
+      gg.fillRect(0, 0, 128, 128);
+      const pool = new THREE.Mesh(new THREE.PlaneGeometry(row.width + 4.5, 5.5), new THREE.MeshBasicMaterial({ map: texture(glow), transparent: true, depthWrite: false, blending: THREE.AdditiveBlending }));
+      pool.position.set(row.x, row.y - 1, row.z - 0.35);
+      this.rowGroup.add(pool);
     }
   }
 
@@ -499,13 +590,18 @@ export class HallView {
     };
     const print = ([x, y, z], head = 0.55, pad = 0) => corners([x - PRINT.w / 2 - pad, y - PRINT.h - pad, z], [x + PRINT.w / 2 + pad, y + head, z]);
     const tag = (row) => corners([row.x - 1.3, row.y + 0.04, row.z], [row.x + 1.3, row.y + 0.57, row.z]);
-    let direction = new THREE.Vector3(0, 0.12, 1);
+    // Three-quarter views: the lines stand at different depths and slide against each other.
+    let direction = new THREE.Vector3(0.24, 0.17, 1);
     if (spec.kind === 'ids') {
-      direction = new THREE.Vector3(spec.side ?? 0.16, 0.1, 1);
+      direction = new THREE.Vector3((spec.side ?? 0.3) * (this.portrait ? 0.35 : 1), 0.12, 1);
       for (const id of spec.ids) {
         const home = this.layout?.prints.get(id);
-        if (home) print(home, 0.55, 0.1);
+        if (home) print(home, 0.55, this.portrait ? 0.14 : 0.1);
       }
+    } else if (spec.kind === 'report') {
+      const [x, y, z] = REPORT_AT;
+      corners([x - 1.75, y - 2.25, z], [x + 1.75, y + 2.25, z]);
+      direction = new THREE.Vector3(this.portrait ? 0.04 : 0.14, 0.06, 1);
     } else if (spec.kind === 'basin') {
       const half = Math.min(spec.count, this.portrait ? 3 : 7) * 0.85;
       const up = Math.floor((spec.count - 1) / (this.portrait ? 3 : 7));
@@ -513,9 +609,10 @@ export class HallView {
       direction = new THREE.Vector3(0.05, 0.5, 1);
     } else if (spec.kind === 'low') {
       corners([-4.5, 0, -1], [4.5, 5, 0]);
-      direction = new THREE.Vector3(-0.55, -0.1, 1);
+      direction = new THREE.Vector3(-0.6, -0.08, 1);
     } else {
-      if (spec.kind === 'title') direction = new THREE.Vector3(-0.2, 0.08, 1);
+      if (spec.kind === 'title') direction = new THREE.Vector3(-0.3, 0.1, 1);
+      if (this.portrait) direction.x *= 0.3;
       for (const home of this.layout?.prints.values() ?? []) print(home);
       for (const row of this.layout?.rows ?? []) if (row.tag) tag(row);
     }
@@ -523,14 +620,141 @@ export class HallView {
     return { points, direction: direction.normalize() };
   }
 
+  /** One unbroken move along the thread, from each record to what was made from it. */
+  trail(ids, onArrive, seconds) {
+    const homes = ids.map((id) => this.layout?.prints.get(id)).filter(Boolean);
+    const arrive = (i) => onArrive(ids[i], i);
+    if (this.reduced || homes.length < 2) {
+      ids.forEach((_, i) => arrive(i));
+      return this.shot({ kind: 'ids', ids }, 0);
+    }
+    this.spec = { kind: 'ids', ids };
+    this.controls.enabled = false;
+    const focals = homes.map(([x, y, z]) => new THREE.Vector3(x, y - PRINT.h * 0.5, z));
+    const path = new THREE.CatmullRomCurve3(focals, false, 'centripetal');
+    const { w, h, insets } = this.room2d();
+    const tan = Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2));
+    const freeW = Math.max(0.3, (w - insets.left - insets.right) / w);
+    const freeH = Math.max(0.25, (h - insets.top - insets.bottom) / h);
+    // Near enough to read, with the neighbours in the corner of the eye.
+    const distance = Math.max((this.portrait ? 2.4 : 3.4) / 2 / (tan * this.camera.aspect * freeW), 2.7 / 2 / (tan * freeH));
+    const view = (t) => {
+      const focal = path.getPoint(t);
+      const side = (-0.42 + 0.84 * t) * (this.portrait ? 0.4 : 1);
+      return { focal, position: new THREE.Vector3(side, 0.14, 1).normalize().multiplyScalar(distance).add(focal) };
+    };
+    const offset = new THREE.Vector2((insets.right - insets.left) / 2, (insets.bottom - insets.top) / 2);
+    const from = { p: this.camera.position.clone(), l: this.look.clone(), o: this.offset.clone() };
+    const shot = ++this.shots;
+    let next = 0;
+    const move = (v) => {
+      if (this.shots !== shot) return;
+      const along = v * (ids.length - 1);
+      while (next < ids.length && along >= next - 0.3) arrive(next++);
+      const to = view(v);
+      this.base.copy(to.position);
+      this.camera.position.copy(to.position);
+      this.look.copy(to.focal);
+      this.held = 0;
+      this.dirty = true;
+    };
+    const start = view(0);
+    return this.clock
+      .tween(1.3, (v) => {
+        if (this.shots !== shot) return;
+        this.base.lerpVectors(from.p, start.position, v);
+        this.camera.position.copy(this.base);
+        this.look.lerpVectors(from.l, start.focal, v);
+        this.offset.lerpVectors(from.o, offset, v);
+        this.dirty = true;
+      })
+      // Gentle at both ends, steady between: no stop at each print.
+      .then(() => this.clock.tween(seconds, move, (t) => t * 0.6 + 0.4 * t * t * (3 - 2 * t)))
+      .then(() => {
+        while (next < ids.length) arrive(next++);
+      });
+  }
+
+  /** The canvas and what the overlays take of it. */
+  room2d() {
+    const insets = this.insets();
+    this.framed = JSON.stringify(insets);
+    return { w: this.host.clientWidth || 1, h: this.host.clientHeight || 1, insets };
+  }
+
+  /** The report as a large print that comes out of the trough and develops. */
+  develop(report, proof) {
+    this.clearReport();
+    const [source, g] = canvas(...REPORT_PX);
+    drawReport(g, report, proof);
+    const map = texture(source);
+    const material = new THREE.ShaderMaterial({
+      transparent: true,
+      side: THREE.DoubleSide,
+      uniforms: { map: { value: map }, done: { value: 0 }, time: this.time },
+      vertexShader: `varying vec2 u; uniform float time; void main(){ u=uv; vec3 p=position; p.z+=sin(uv.x*3.14159)*.12+sin(time+uv.x*3.)*.03*(1.-uv.y); gl_Position=projectionMatrix*modelViewMatrix*vec4(p,1.); }`,
+      fragmentShader: `
+        uniform sampler2D map; uniform float done, time; varying vec2 u; ${CAUSTIC}
+        float hash(vec2 p){ return fract(sin(dot(p,vec2(41.3,289.1)))*43758.5453); }
+        float noise(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.-2.*f);
+          return mix(mix(hash(i),hash(i+vec2(1,0)),f.x), mix(hash(i+vec2(0,1)),hash(i+1.),f.x), f.y); }
+        void main(){
+          vec4 a = texture2D(map, u);
+          if(a.a < .5) discard;
+          // Unexposed cyanotype paper is a flat yellow green; the picture comes up out of it, blotch by blotch.
+          vec3 raw = vec3(.66,.69,.42) + (noise(u*30.)-.5)*.07;
+          float n = noise(u*vec2(3.,4.))*.6 + noise(u*13.)*.25 + (1.-u.y)*.3;
+          float t = done*1.6 - .25;
+          float in_ = smoothstep(n-.12, n+.12, t);
+          vec3 col = mix(raw, a.rgb, in_);
+          col = mix(col, vec3(.07,.36,.45), (1.-smoothstep(0.,.2,abs(n-t)))*.6);
+          col += vec3(.25,.4,.55)*caustic(u*7., time)*.16*(1.-in_*.6);
+          gl_FragColor = vec4(col, 1.);
+        }`,
+    });
+    const mesh = new THREE.Mesh(new THREE.PlaneGeometry(3.4, 4.43, 16, 16), material);
+    const [x, y, z] = REPORT_AT;
+    mesh.renderOrder = 3;
+    this.scene.add(mesh);
+    this.sheet = mesh;
+    this.fadeRoom(0.72);
+    const still = this.reduced ? 0 : 1;
+    const framed = this.shot({ kind: 'report' }, 1.8 * still);
+    this.room.splash(x, z, 1);
+    sound.water(3.2);
+    const rise = this.clock.tween(1.8 * still, (v) => mesh.position.set(x, y - 4.6 * (1 - v), z), ease.out);
+    const up = this.clock.tween(3.6 * still, (v) => (material.uniforms.done.value = v), ease.linear, 0.9 * still);
+    return Promise.all([framed, rise, up]);
+  }
+
+  clearReport() {
+    if (!this.sheet) return;
+    this.scene.remove(this.sheet);
+    this.sheet.material.uniforms.map.value.dispose();
+    this.sheet.material.dispose();
+    this.sheet.geometry.dispose();
+    this.sheet = null;
+    this.fadeRoom(null);
+    this.dirty = true;
+  }
+
+  /** Dim every print behind the report, or put each back as the model has it. */
+  fadeRoom(dim) {
+    for (const print of this.prints.values()) {
+      const target = this.model?.target;
+      print.uniforms.dim.value = dim ?? (target && !print.item.about.includes(target) ? 0.62 : 0);
+    }
+    for (const mesh of this.rowGroup.children) mesh.visible = dim === null;
+    for (const mesh of this.threadMeshes.values()) mesh.visible = dim === null;
+    for (const print of this.prints.values()) print.mesh.visible = dim === null;
+  }
+
   shot(spec, seconds = 2.6) {
     this.spec = spec;
     this.controls.enabled = false;
     const { points, direction } = this.framing(spec);
-    const w = this.host.clientWidth || 1;
-    const h = this.host.clientHeight || 1;
-    const insets = this.insets();
-    this.framed = JSON.stringify(insets);
+    if (spec.kind !== 'report' && this.sheet) this.clearReport();
+    const { w, h, insets } = this.room2d();
     const shot = ++this.shots;
     const freeW = Math.max(0.3, (w - insets.left - insets.right) / w);
     const freeH = Math.max(0.25, (h - insets.top - insets.bottom) / h);
@@ -556,6 +780,7 @@ export class HallView {
       this.camera.position.copy(this.base);
       this.look.lerpVectors(from.l, centre, v);
       this.offset.lerpVectors(from.o, offset, v);
+      this.held = 0;
       this.dirty = true;
     });
   }
@@ -592,6 +817,7 @@ export class HallView {
     this.dirty = false;
     const t = this.time.value;
     this.room.animate(t);
+    if (!still) this.held += dt;
     for (const print of this.prints.values()) {
       print.mirror.position.copy(print.mesh.position);
       print.mirror.rotation.copy(print.mesh.rotation);
@@ -605,8 +831,12 @@ export class HallView {
     else {
       // A slow dolly to either side, so that the lines slide against each other while a frame is held.
       if (!this.reduced) {
-        const reach = this.base.distanceTo(this.look) * 0.022;
-        this.camera.position.set(this.base.x + Math.sin(t * 0.21) * reach, this.base.y + Math.sin(t * 0.29) * reach * 0.35, this.base.z);
+        const reach = this.base.distanceTo(this.look) * (this.portrait ? 0.008 : 0.024);
+        // A held frame keeps creeping in, so that nothing ever stands still.
+        const creep = 1 - (this.portrait ? 0.02 : 0.06) * Math.min(1, this.held / 9);
+        this.camera.position.copy(this.base).sub(this.look).multiplyScalar(creep).add(this.look);
+        this.camera.position.x += Math.sin(t * 0.21) * reach;
+        this.camera.position.y += Math.sin(t * 0.29) * reach * 0.35;
       }
       this.camera.lookAt(this.look);
     }

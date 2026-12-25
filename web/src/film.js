@@ -50,6 +50,7 @@ export class Film {
     this.run++;
     this.ctx.ui.settleError();
     this.ctx.ui.cancelAsk();
+    this.ctx.ui.clearProof();
     this.ctx.clock.rush(true);
     await new Promise((r) => setTimeout(r, 30));
     this.ctx.clock.rush(false);
@@ -59,6 +60,7 @@ export class Film {
 
   next() {
     if (this.acting) return;
+    this.ctx.ui.clearProof();
     this.ctx.ui.cancelAsk();
     this.ctx.clock.rush(true);
   }

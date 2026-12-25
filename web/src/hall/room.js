@@ -5,6 +5,14 @@ import { canvas, CHALK, floorTexture, plateTexture, wallTexture } from './textur
 export const WATER_Y = 0.14;
 export const TROUGH_Z = 2.5;
 
+/** Light through moving water: a cheap net of bright lines. */
+export const CAUSTIC = `
+  float caustic(vec2 p, float t){
+    vec2 q = p + vec2(sin(p.y*1.7+t*.9), cos(p.x*1.3-t*.7))*.45;
+    float a = abs(sin(q.x*2.3+t*.6)+sin(q.y*3.1-t*.8)+sin((q.x+q.y)*1.9+t*.5));
+    return pow(1.-clamp(a*.55,0.,1.), 3.);
+  }`;
+
 export function texture(source) {
   const t = new THREE.CanvasTexture(source);
   t.anisotropy = 4;
@@ -72,19 +80,26 @@ export function buildRoom(time) {
       vertexShader: `varying vec3 p; void main(){ p=(modelMatrix*vec4(position,1.)).xyz; gl_Position=projectionMatrix*viewMatrix*vec4(p,1.); }`,
       fragmentShader: `
         uniform float time, safe; uniform vec4 drops[10]; varying vec3 p;
+        ${CAUSTIC}
         void main(){
           float wave = sin(p.x*2.1+time*.6+sin(p.z*3.+time*.4)*1.5)*sin(p.z*6.-time*.8+p.x*.7);
-          float glint = smoothstep(.72,1.,wave);
+          float glint = smoothstep(.6,1.,wave);
+          float streak = pow(max(0.,sin(p.z*11.+sin(p.x*1.6+time)*1.8-time*1.7)),14.)*(.5+.5*sin(p.x*.9-time*.4));
+          float net = caustic(p.xz*1.6, time);
           float ring = 0.;
           for(int i=0;i<10;i++){
             float age = time-drops[i].z; if(age<0.||age>3.) continue;
             float d = distance(p.xz, drops[i].xy);
-            ring += drops[i].w*smoothstep(.09,0.,abs(d-age*.9))*(1.-age/3.);
-            ring += drops[i].w*.6*smoothstep(.07,0.,abs(d-age*.55))*(1.-age/3.);
+            ring += drops[i].w*smoothstep(.1,0.,abs(d-age*.9))*(1.-age/3.);
+            ring += drops[i].w*.6*smoothstep(.08,0.,abs(d-age*.55))*(1.-age/3.);
           }
-          vec3 col = mix(vec3(.035,.16,.33), vec3(.03,.09,.19), safe);
-          col = mix(col, vec3(.72,.84,.95), clamp(glint*.22+ring,0.,1.));
-          gl_FragColor = vec4(col, .68+clamp(glint*.2+ring,0.,.3));
+          // Deeper toward the middle of the trough, with the windows' light lying along the far side.
+          float far = smoothstep(1.,4.4,2.5-p.z+2.6);
+          vec3 col = mix(vec3(.03,.17,.36), vec3(.12,.36,.62), far*.8);
+          col = mix(col, vec3(.03,.08,.17), safe*.85);
+          vec3 light = mix(vec3(.72,.86,.98), vec3(1.,.72,.32), safe*.7);
+          col = mix(col, light, clamp(glint*.25+streak*.45+net*.4+ring,0.,1.));
+          gl_FragColor = vec4(col, .62+clamp(glint*.18+streak*.3+net*.25+ring,0.,.36));
         }`,
     }),
   );
@@ -92,6 +107,40 @@ export function buildRoom(time) {
   water.position.set(0, WATER_Y, TROUGH_Z);
   water.renderOrder = 2;
   group.add(water);
+  // Caustics thrown up on to the floor and the far rim.
+  const thrown = new THREE.Mesh(
+    new THREE.PlaneGeometry(26, 7),
+    new THREE.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      uniforms: { time, safe: { value: 0 } },
+      vertexShader: `varying vec2 u; varying vec3 p; void main(){ u=uv; p=(modelMatrix*vec4(position,1.)).xyz; gl_Position=projectionMatrix*viewMatrix*vec4(p,1.); }`,
+      fragmentShader: `uniform float time, safe; varying vec2 u; varying vec3 p; ${CAUSTIC}
+        void main(){
+          float fade = smoothstep(0.,.45,u.y)*smoothstep(1.,.55,u.y)*smoothstep(0.,.2,u.x)*smoothstep(1.,.8,u.x);
+          gl_FragColor = vec4(mix(vec3(.3,.55,.85), vec3(.6,.36,.1), safe)*caustic(p.xz*1.1, time*.8)*fade*.55, 1.);
+        }`,
+    }),
+  );
+  thrown.rotation.x = -Math.PI / 2;
+  thrown.position.set(0, -0.27, TROUGH_Z - 4.2);
+  group.add(thrown);
+
+  // Empty lines and pegs close to the eye, which slide past the far ones as the camera moves.
+  const near = new THREE.MeshBasicMaterial({ color: '#0a2243' });
+  for (const [x, y, z, tilt] of [[-8, 10.6, 3.5, -0.05], [9, 9.8, 5, 0.07]]) {
+    const line = new THREE.Mesh(new THREE.BoxGeometry(15, 0.035, 0.035), near);
+    line.position.set(x, y, z);
+    line.rotation.z = tilt;
+    group.add(line);
+    for (let i = -6; i <= 6; i += 3) {
+      const peg = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.34, 0.11), near);
+      peg.position.set(i, -0.08, 0);
+      line.add(peg);
+    }
+  }
+
   let nextDrop = 0;
   const splash = (x, z, strength = 0.8) => drops[nextDrop++ % drops.length].set(x, z, time.value, strength);
 
@@ -155,7 +204,7 @@ export function buildRoom(time) {
     lamp,
     setSafe(v) {
       shaded.forEach((m, i) => m.color.copy(bases[i]).multiply(white.clone().lerp(dark, v)));
-      water.material.uniforms.safe.value = beam.uniforms.safe.value = v;
+      water.material.uniforms.safe.value = beam.uniforms.safe.value = thrown.material.uniforms.safe.value = v;
       glow.material.opacity = v;
     },
     animate(t) {

@@ -1,6 +1,6 @@
 // The same room without WebGL: lines of prints as ordinary elements. Same model, same calls.
 import { h } from '../dom.js';
-import { kindOf, lines, shortId } from '../model.js';
+import { chipLabel, kindOf, lines, pieces, shortId } from '../model.js';
 
 const SAY = { washed: 'Washed out: deleted', sealed: 'Key destroyed: only ciphertext is left', kept: 'Kept: about many, naming none', review: 'Needs a person', failed: 'Still there' };
 
@@ -14,30 +14,58 @@ export class FlatView {
     this.cards = new Map();
     this.model = null;
     this.portrait = false;
+    this.lens = 'stored';
   }
 
   card(item, model) {
     const hot = model.hot.includes(item.id);
-    let body = item.shown || item.stored;
+    const reader = this.lens === 'reader';
+    let body = (reader && item.shown) || item.stored;
     if (item.state === 'washed') body = '';
-    if (item.state === 'sealed') body = item.stored.slice(0, 90) + '…';
-    const text = h('p', { class: item.state === 'sealed' ? 'cipher' : '' });
-    let rest = body;
-    for (const mark of hot ? model.marks : []) {
-      const at = rest.indexOf(mark);
-      if (at < 0) continue;
-      text.append(rest.slice(0, at), h('mark', {}, mark));
-      rest = rest.slice(at + mark.length);
+    if (item.state === 'sealed' || body.startsWith('CFENC1:')) body = body.slice(0, 90) + '…';
+    const text = h('p', { class: item.state === 'sealed' || body.startsWith('CFENC1:') ? 'cipher' : '' });
+    if (reader) {
+      let rest = body;
+      for (const mark of hot ? model.marks : []) {
+        const at = rest.indexOf(mark);
+        if (at < 0) continue;
+        text.append(rest.slice(0, at), h('mark', {}, mark));
+        rest = rest.slice(at + mark.length);
+      }
+      text.append(rest);
+    } else {
+      pieces(body).forEach((piece, i) => {
+        if (!piece.token) return text.append(piece.text);
+        text.append(h('span', { class: `token${piece.subject === model.target ? ' theirs' : ''}` }, chipLabel(piece.token)));
+      });
     }
-    text.append(rest);
     return h(
       'button',
       { class: `card ${item.state}${hot ? ' hot' : ''}${model.target && !item.about.includes(model.target) ? ' dim' : ''}`, type: 'button', 'data-id': item.id, onclick: () => this.onPick(item.id) },
-      h('span', { class: 'card-kind' }, kindOf(item)),
+      h('span', { class: 'card-kind' }, kindOf(item), h('small', {}, reader ? 'Reader’s view' : 'As stored in Meko')),
       text,
       h('span', { class: 'card-foot' }, SAY[item.state] ?? `${item.role === 'brand' ? 'about no one' : `${item.agent} agent`} · ${shortId(item.id)}`),
     );
   }
+
+  setLens(lens) {
+    this.lens = lens;
+    return this.model ? this.setModel(this.model) : Promise.resolve();
+  }
+
+  async trail(ids, onArrive) {
+    for (const [i, id] of ids.entries()) {
+      onArrive(id, i);
+      this.shot({ ids: [id] });
+      await this.clock.wait(1);
+    }
+  }
+
+  develop() {
+    return Promise.resolve();
+  }
+
+  clearReport() {}
 
   setModel(model) {
     this.model = model;
