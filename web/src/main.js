@@ -248,6 +248,7 @@ async function runStory() {
   ctx.apply(ctx.emptyModel());
   film.start(0, ctx.hall.people[0].subject_id, true);
   $('#pause').focus({ preventScroll: true });
+  stir();
 }
 
 async function explore() {
@@ -400,6 +401,7 @@ function pick(id) {
 function togglePause() {
   if (!film.playing) return;
   clock.paused = !clock.paused;
+  stir();
   $('#pause').textContent = clock.paused ? 'Resume' : 'Pause';
 }
 
@@ -431,6 +433,13 @@ $('#flat').addEventListener('click', () => {
   makeView();
 });
 motion.addEventListener('change', makeView);
+let stirred = 0;
+function stir() {
+  document.body.classList.remove('idle');
+  clearTimeout(stirred);
+  stirred = setTimeout(() => film.playing && !clock.paused && document.body.dataset.mode === 'film' && document.body.classList.add('idle'), 2500);
+}
+for (const name of ['pointermove', 'pointerdown', 'keydown']) addEventListener(name, stir);
 addEventListener('resize', () => ui.onResize());
 addEventListener('keydown', (event) => {
   if (!$('#error').hidden) {

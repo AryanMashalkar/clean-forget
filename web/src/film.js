@@ -51,6 +51,8 @@ export class Film {
     this.ctx.ui.settleError();
     this.ctx.ui.cancelAsk();
     this.ctx.ui.clearProof();
+    this.ctx.view.clearProof?.();
+    this.ctx.view.stage?.(null);
     this.ctx.clock.rush(true);
     await new Promise((r) => setTimeout(r, 30));
     this.ctx.clock.rush(false);

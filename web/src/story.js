@@ -1,6 +1,6 @@
 // The film: nine scenes. Each asks the backend once (act), then shows what came back (play).
 import { chime, knock } from './sound.js';
-import { attackSentence, firstName, kindOf, lineageOrder, openItems, pieces, plural, rawNameCount, setStates, shortId, stateFor, sum, unfinished, washStory, withHall } from './model.js';
+import { attackSentence, firstName, isPending, kindOf, lineageOrder, openItems, pieces, plural, rawNameCount, setStates, shortId, stateFor, sum, unfinished, washStory, withHall } from './model.js';
 
 const WISHES = ['a morning call', 'a WhatsApp discount', 'the premium renewal', 'a festival email'];
 const QUESTION = 'who prefers mornings, discounts or renewal?';
@@ -22,18 +22,18 @@ async function probe(ctx, key) {
 export const scenes = [
   {
     name: 'Room',
-    dwell: 2,
+    dwell: 1,
     async play(ctx) {
       const hall = ctx.data.Notes ? { ...ctx.hall, items: ctx.hall.items.filter((i) => i.role === 'brand') } : ctx.hall;
       ctx.apply({ ...withHall(ctx.emptyModel(), hall), target: null, safelight: false, hot: [], marks: [] });
       await ctx.view.shot({ kind: 'low' }, 0);
       ctx.ui.caption('Four customers, one shared memory.', 'A team of AI agents markets to these people. Each line in this room holds what the team remembers about one of them. All four are invented for this demo.');
-      await ctx.view.shot({ kind: 'overview' }, 4);
+      await ctx.view.shot({ kind: 'overview' }, 3.5);
     },
   },
   {
     name: 'Notes',
-    dwell: 7,
+    dwell: 2,
     async act(ctx) {
       ctx.ui.caption('The research agent is writing up its calls…', 'Each note is being sent to the backend now.');
       const people = ctx.hall.people;
@@ -67,16 +67,16 @@ export const scenes = [
         'Before a note reaches Meko, the team’s shared memory, names and phone numbers are swapped for stand-in tokens. Each print shows the note as Meko holds it.',
         [`${calls(ctx.model.items.length)} in Meko now`, `${raw} of them hold a raw name, phone or email`],
       );
-      await ctx.clock.wait(4.5);
+      await ctx.clock.wait(3.5);
       const who = person(ctx);
       // Near enough to read the tokens: the call note and the memory made from it.
       const close = ctx.model.items.filter((i) => rowIds(ctx).includes(i.id) && pieces(i.stored).some((p) => p.token)).map((i) => i.id).slice(0, 2);
       ctx.ui.caption(`This is ${who.name}’s line.`, 'Where the name and phone number were, Meko has only tokens. (The name tags are this demo’s roster, read from the vault.)');
-      await ctx.view.shot({ kind: 'ids', ids: close.length ? close : rowIds(ctx) }, 2.2);
-      await ctx.clock.wait(1.8);
+      await ctx.view.shot({ kind: 'ids', ids: close.length ? close : rowIds(ctx) }, 2);
+      await ctx.clock.wait(1.4);
       ctx.ui.caption('The reader’s view.', 'An agent allowed to read gets the values back: the vault turns each token into what it stands for. Meko itself does not change.');
       await ctx.lens('reader');
-      await ctx.clock.wait(3.5);
+      await ctx.clock.wait(2.8);
       await ctx.lens(ctx.userLens);
     },
   },
@@ -154,6 +154,8 @@ export const scenes = [
       // Source first, then what was made from it: the camera never stops on the way.
       const order = lineageOrder(ctx.model.items, shown);
       const byId = new Map(report.found.map((f) => [f.id, f]));
+      // They step out of their lines on to one of their own, so the camera passes nothing else.
+      ctx.view.stage?.(order); // not awaited: the camera sets off with them
       await ctx.view.trail(
         order,
         (id) => {
@@ -165,16 +167,17 @@ export const scenes = [
         Math.min(11, 1.15 * order.length),
       );
       const readers = [...new Set(report.exposure.map((e) => e.agent))];
-      ctx.view.shot({ kind: 'ids', ids: shown, side: 0.42 }, 2.2);
+      ctx.view.shot({ kind: 'ids', ids: shown, side: -0.45 }, 2);
       ctx.ui.addFact(`${plural(report.found.length, 'trace')} in all${readers.length ? `, already read by the ${readers.join(' and ')} agent${readers.length > 1 ? 's' : ''}` : ''}`);
     },
   },
   {
     name: 'Wash',
-    dwell: 4,
+    dwell: 2.5,
     async play(ctx) {
       const { report, hall, already } = ctx.data.Find;
-      const states = new Map(report.found.map((f) => [f.id, { state: stateFor(f.action), by: f.found_by }]));
+      ctx.view.stage?.(null);
+      const states = new Map(report.found.map((f) => [f.id, { state: isPending(report, f.id) ? 'review' : stateFor(f.action), by: f.found_by }]));
       const washedIds = [...states.keys()];
       const deleted = report.found.filter((f) => stateFor(f.action) === 'washed');
       const failed = report.found.filter((f) => stateFor(f.action) === 'failed');
@@ -188,7 +191,7 @@ export const scenes = [
   },
   {
     name: 'Attack',
-    dwell: 3,
+    dwell: 1.5,
     async act(ctx) {
       ctx.ui.caption('The attacker tries to get them back…', 'Searching for the erased person, just as before.');
       return probe(ctx, 'after');
@@ -205,7 +208,7 @@ export const scenes = [
       for (const term of [who.name, who.phone, who.email]) {
         const mine = probes.filter((p) => p.term === term);
         ctx.ui.addFact(`“${term}”: ${sum(mine, 'answers')} answers, ${sum(mine, 'leading')} lead to them`);
-        await ctx.clock.wait(1.1);
+        await ctx.clock.wait(0.6);
       }
       await flight;
       ctx.ui.addFact(`Asked again just now: ${leading} answers lead to them. Before the erasure: ${before}`);
@@ -213,7 +216,7 @@ export const scenes = [
   },
   {
     name: 'Review',
-    dwell: 1.5,
+    dwell: 1,
     async play(ctx) {
       const found = ctx.data.Find;
       const first = firstName(ctx.memo[`who:${ctx.subject}`].name);
@@ -273,7 +276,7 @@ export const scenes = [
           if (ctx.story() !== story) return;
           ctx.ui.caption('Gone.', 'A new report recording your decision has been sealed onto the chain.', [`New seal ${report.hash.slice(0, 16)}…`, `Follows ${report.prev_hash.slice(0, 16)}…`]);
           await ctx.view.shot({ kind: 'ids', ids: [entry.id] }, 1.6);
-          await ctx.clock.wait(2.5);
+          await ctx.clock.wait(0.8);
         } else {
           ctx.ui.caption('Kept.', 'Your decision is sealed into a new report on the chain.', [`New seal ${report.hash.slice(0, 16)}…`]);
           await ctx.apply(withHall(next, ctx.hall), { animate: true });
@@ -299,10 +302,17 @@ export const scenes = [
       if (proof) {
         const first = firstName(ctx.memo[`who:${ctx.subject}`].name);
         ctx.ui.caption('', '');
-        ctx.ui.proof(first, proof);
-        await ctx.clock.wait(1.8);
-        ctx.ui.proofAfter();
+        // In the 3D room the figures are two prints that develop; the flat room lays them over the page.
+        const inRoom = !!ctx.view.proof;
+        if (inRoom) {
+          ctx.view.proof(first, proof);
+          ctx.ui.announce(`${proof.before} answers led to them before the erasure; ${proof.after} after it.`);
+        } else ctx.ui.proof(first, proof);
+        await ctx.clock.wait(2.4);
+        if (inRoom) ctx.view.proofAfter();
+        else ctx.ui.proofAfter();
         await ctx.clock.wait(3);
+        ctx.view.clearProof?.();
         ctx.ui.clearProof();
       }
       const open = {

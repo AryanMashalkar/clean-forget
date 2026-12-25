@@ -271,6 +271,27 @@ export function drawPrint(g, item, { marks = [], target = null, lens = 'stored' 
   g.restore();
 }
 
+export const PROOF_PX = [800, 720];
+
+/** One figure from the attacker's probes, large, on a sun print of its own. */
+export function drawProof(g, lead, n, rest, before) {
+  const [w, h] = PROOF_PX;
+  const r = rng(`${lead}${n}`);
+  paper(g, w, h, r);
+  emulsion(g, r, 26, 26, w - 52, h - 52);
+  g.textAlign = 'center';
+  g.textBaseline = 'alphabetic';
+  g.fillStyle = CHALK;
+  g.font = `48px ${BODY}`;
+  wrap(g, lead, w - 120, 2).forEach((line, i) => g.fillText(line, w / 2, 108 + i * 56));
+  g.fillStyle = before ? AMBER : CHALK;
+  g.font = `bold 390px ${DATA}`;
+  g.fillText(String(n), w / 2, 540);
+  g.fillStyle = CHALK;
+  g.font = `60px ${BODY}`;
+  g.fillText(rest, w / 2, 645, w - 100);
+}
+
 export const REPORT_PX = [768, 1000];
 
 /** The sealed report as a large sun print. Every figure comes from the report and the attacker's probes. */
@@ -311,12 +332,12 @@ export function drawReport(g, report, proof) {
   });
   g.fillStyle = CHALK;
   g.font = `bold 28px ${DATA}`;
-  g.fillText('seal', 72, 828);
+  g.fillText('seal', 72, 808);
   g.font = `31px ${MONO}`;
-  g.fillText(report.hash.slice(0, 32), 72, 874, w - 144);
-  g.fillText(report.hash.slice(32, 64), 72, 914, w - 144);
+  g.fillText(report.hash.slice(0, 32), 72, 850, w - 144);
+  g.fillText(report.hash.slice(32, 64), 72, 890, w - 144);
   g.font = `24px ${MONO}`;
-  g.fillText(`follows ${report.prev_hash.slice(0, 24)}…`, 72, 955, w - 144);
+  g.fillText(`follows ${report.prev_hash.slice(0, 24)}…`, 72, 932, w - 144);
 }
 
 export function drawSlip(g, query) {

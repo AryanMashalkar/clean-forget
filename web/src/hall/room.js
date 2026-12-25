@@ -141,6 +141,30 @@ export function buildRoom(time) {
     }
   }
 
+  // The drying loft behind: timber posts and rafters, and racks of blank prints under the windows.
+  const timber = new THREE.MeshBasicMaterial({ color: '#173a66' });
+  shaded.push(timber);
+  const beamAt = (w, h, d, x, y, z) => {
+    const mesh = new THREE.Mesh(block, timber);
+    mesh.scale.set(w, h, d);
+    mesh.position.set(x, y, z);
+    group.add(mesh);
+  };
+  for (const x of [-16, 16]) for (const z of [-10, -3, 4]) beamAt(0.45, 14, 0.45, x, 6.7, z);
+  for (const z of [-10, -3]) beamAt(33, 0.4, 0.4, 0, 13.6, z);
+  for (const x of [-16, 16]) beamAt(0.4, 0.4, 14, x, 13.2, -3);
+  const sheet = new THREE.MeshBasicMaterial({ color: '#3f74ad' });
+  shaded.push(sheet);
+  for (const [z, y] of [[-11.6, 4.4], [-10.8, 2.1]]) {
+    beamAt(24, 0.04, 0.04, 0, y, z);
+    for (let i = 0; i < 17; i++) {
+      const hung = new THREE.Mesh(new THREE.PlaneGeometry(0.85, 1.15 + ((i * 0.618) % 1) * 0.35), sheet);
+      hung.position.set(-11.2 + i * 1.4, y - 0.75, z);
+      hung.rotation.y = Math.sin(i * 5.3) * 0.5;
+      group.add(hung);
+    }
+  }
+
   let nextDrop = 0;
   const splash = (x, z, strength = 0.8) => drops[nextDrop++ % drops.length].set(x, z, time.value, strength);
 

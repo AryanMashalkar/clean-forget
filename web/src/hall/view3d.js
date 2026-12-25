@@ -6,7 +6,7 @@ import { layout, PRINT } from '../layout.js';
 import { threads } from '../model.js';
 import * as sound from '../sound.js';
 import { buildRoom, CAUSTIC, texture, TROUGH_Z, WATER_Y } from './room.js';
-import { AMBER, canvas, CHALK, drawPrint, drawReport, drawSlip, drawTag, PRINT_PX, REPORT_PX } from './textures.js';
+import { AMBER, canvas, CHALK, drawPrint, drawProof, drawReport, drawSlip, drawTag, PRINT_PX, PROOF_PX, REPORT_PX } from './textures.js';
 
 const vertexShader = `
   uniform float time, phase, mirror, sway; varying vec2 vUv; varying float vShade, vDepth, vAbove; varying vec3 vWorld;
@@ -131,6 +131,8 @@ export class HallView {
     this.lens = 'stored';
     this.held = 0;
     this.sheet = null;
+    this.proofs = [];
+    this.staged = null;
     this.drips = [];
     this.dripGeometry = new THREE.PlaneGeometry(0.028, 0.13);
     this.dripMaterial = new THREE.MeshBasicMaterial({ color: '#cfe6fb', transparent: true, opacity: 0.85 });
@@ -175,6 +177,7 @@ export class HallView {
   }
 
   destroy() {
+    this.clearProof();
     this.clearReport();
     this.observer.disconnect();
     this.controls.dispose();
@@ -302,7 +305,7 @@ export class HallView {
     const flights = changes.map(({ print, item }, i) => {
       print.away = true;
       const change = this.redraw(print, item, model);
-      const from = print.home.clone();
+      const from = print.mesh.position.clone();
       const float = this.basin(i, changes.length);
       const move = (a, b, lift, tilt) => (v) => {
         print.mesh.position.lerpVectors(a, b, v);
@@ -340,6 +343,24 @@ export class HallView {
     sound.peg();
   }
 
+  /** Where a print belongs just now: its peg, or its place on the line of traces. */
+  home(id) {
+    return this.staged?.get(id) ?? this.layout?.prints.get(id);
+  }
+
+  /** Bring these prints forward on to one line that runs back into the room, in the order given.
+   * Null lets them go home with the next model. */
+  stage(ids) {
+    if (!ids) {
+      this.staged = null;
+      this.rowGroup.visible = true;
+      return Promise.resolve();
+    }
+    const step = this.portrait ? 1.62 : 1.78;
+    this.staged = new Map(ids.map((id, i) => [id, [(i - (ids.length - 1) / 2) * step, 4.15, 5.8 - i * Math.min(0.5, 3.6 / ids.length)]]));
+    return this.model ? this.setModel(this.model, { animate: true }) : Promise.resolve();
+  }
+
   setModel(model, { animate = false } = {}) {
     this.model = model;
     this.wasPortrait = this.portrait;
@@ -350,7 +371,7 @@ export class HallView {
     let arriving = 0;
     const washes = [];
     for (const item of model.items) {
-      const [x, y, z] = this.layout.prints.get(item.id);
+      const [x, y, z] = this.home(item.id);
       seen.add(item.id);
       let print = this.prints.get(item.id);
       const fresh = !print;
@@ -391,7 +412,7 @@ export class HallView {
         done.push(this.clock.tween(seconds, (v) => print.mesh.position.lerpVectors(from, print.home, v)));
       }
       const glow = model.hot.includes(item.id) && item.state !== 'washed' ? 1 : 0;
-      const dim = model.target && !item.about.includes(model.target) ? 0.62 : 0;
+      const dim = this.staged ? (this.staged.has(item.id) ? 0 : 0.8) : model.target && !item.about.includes(model.target) ? 0.62 : 0;
       print.pegs.forEach((p) => (p.material = model.target && item.about.includes(model.target) ? this.hotPeg : this.pegMaterial));
       const warm = model.safelight && model.target && item.about.includes(model.target) ? 1 : 0;
       const [g0, d0, w0] = [print.uniforms.glow.value, print.uniforms.dim.value, print.uniforms.warm.value];
@@ -413,6 +434,7 @@ export class HallView {
       }
     if (washes.length) done.push(this.wash(washes, model));
     this.rows(model);
+    this.rowGroup.visible = !this.staged;
     done.push(this.drawThreads(model, seconds));
     const safe = model.safelight ? 1 : 0;
     if (safe !== this.safe) {
@@ -425,7 +447,8 @@ export class HallView {
   }
 
   rows(model) {
-    const key = JSON.stringify([this.layout.rows, model.target, model.people.map((p) => [p.name, p.status])]);
+    const team = model.items.some((i) => i.about.length !== 1);
+    const key = JSON.stringify([this.layout.rows, model.target, model.people.map((p) => [p.name, p.status]), team]);
     if (key === this.rowKey) return;
     this.rowKey = key;
     for (const child of [...this.rowGroup.children]) {
@@ -435,14 +458,15 @@ export class HallView {
       this.rowGroup.remove(child);
     }
     const cord = () => new THREE.MeshBasicMaterial({ color: '#b9d2ec', transparent: true, opacity: 0.75 });
-    for (const row of this.layout.rows) {
+    // Nothing hangs, and no name is shown, until there is someone to hang it for.
+    for (const row of model.people.length ? this.layout.rows : []) {
       const half = row.width / 2;
       const points = [...Array(13)].map((_, i) => {
         const t = i / 12;
         return new THREE.Vector3(row.x - half + t * row.width, row.y - 0.05 + (2 * t - 1) ** 2 * 0.14 - 0.05, row.z + 0.02);
       });
       this.rowGroup.add(new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(points), 30, 0.014, 5), cord()));
-      if (!row.tag) continue;
+      if (!row.tag || (row.key === 'team' && !team)) continue;
       const person = model.people.find((p) => p.subject_id === row.key);
       const erased = person && !person.name;
       const [source, g] = canvas(640, 128);
@@ -470,9 +494,10 @@ export class HallView {
     let drawn = 0;
     for (const { from, to } of threads(model)) {
       if (from.state === 'washed' || to.state === 'washed') continue;
+      if (this.staged && !(this.staged.has(from.id) && this.staged.has(to.id))) continue;
       const id = `${from.id}>${to.id}`;
-      const a = this.layout.prints.get(from.id);
-      const b = this.layout.prints.get(to.id);
+      const a = this.home(from.id);
+      const b = this.home(to.id);
       const signature = `${a}|${b}`;
       const hot = model.hot.includes(from.id) && model.hot.includes(to.id);
       wanted.add(id);
@@ -592,17 +617,23 @@ export class HallView {
     const print = ([x, y, z], head = 0.55, pad = 0) => corners([x - PRINT.w / 2 - pad, y - PRINT.h - pad, z], [x + PRINT.w / 2 + pad, y + head, z]);
     const tag = (row) => corners([row.x - 1.3, row.y + 0.04, row.z], [row.x + 1.3, row.y + 0.57, row.z]);
     // Three-quarter views: the lines stand at different depths and slide against each other.
-    let direction = new THREE.Vector3(0.24, 0.17, 1);
+    let direction = new THREE.Vector3(0.42, 0.17, 1);
     if (spec.kind === 'ids') {
-      direction = new THREE.Vector3((spec.side ?? 0.3) * (this.portrait ? 0.35 : 1), 0.12, 1);
+      direction = new THREE.Vector3((spec.side ?? 0.45) * (this.portrait ? 0.35 : 1), 0.12, 1);
       for (const id of spec.ids) {
-        const home = this.layout?.prints.get(id);
+        const home = this.home(id);
         if (home) print(home, 0.55, this.portrait ? 0.14 : 0.1);
       }
     } else if (spec.kind === 'report') {
       const [x, y, z] = REPORT_AT;
       corners([x - 1.75, y - 2.25, z], [x + 1.75, y + 2.25, z]);
       direction = new THREE.Vector3(this.portrait ? 0.04 : 0.14, 0.06, 1);
+    } else if (spec.kind === 'proof') {
+      for (const sheet of this.proofs) {
+        const { x, y, z } = sheet.position;
+        corners([x - 1.6, y - 1.45, z], [x + 1.6, y + 1.45, z]);
+      }
+      direction = new THREE.Vector3(this.portrait ? 0.05 : 0.2, 0.08, 1);
     } else if (spec.kind === 'basin') {
       const half = Math.min(spec.count, this.portrait ? 3 : 7) * 0.85;
       const up = Math.floor((spec.count - 1) / (this.portrait ? 3 : 7));
@@ -612,10 +643,10 @@ export class HallView {
       corners([-4.5, 0, -1], [4.5, 5, 0]);
       direction = new THREE.Vector3(-0.6, -0.08, 1);
     } else {
-      if (spec.kind === 'title') direction = new THREE.Vector3(-0.3, 0.1, 1);
+      if (spec.kind === 'title') direction = new THREE.Vector3(-0.48, 0.1, 1);
       if (this.portrait) direction.x *= 0.3;
       for (const home of this.layout?.prints.values() ?? []) print(home);
-      for (const row of this.layout?.rows ?? []) if (row.tag) tag(row);
+      for (const row of this.layout?.rows ?? []) if (row.tag && this.model.people.length) tag(row);
     }
     if (!points.length) corners([-7, 0, -3], [7, 9, 0]);
     return { points, direction: direction.normalize() };
@@ -623,7 +654,7 @@ export class HallView {
 
   /** One unbroken move along the thread, from each record to what was made from it. */
   trail(ids, onArrive, seconds) {
-    const homes = ids.map((id) => this.layout?.prints.get(id)).filter(Boolean);
+    const homes = ids.map((id) => this.home(id)).filter(Boolean);
     const arrive = (i) => onArrive(ids[i], i);
     if (this.reduced || homes.length < 2) {
       ids.forEach((_, i) => arrive(i));
@@ -639,10 +670,11 @@ export class HallView {
     // The caption grows by the facts found on the way, so room is left for them.
     const freeH = Math.max(0.25, (h - insets.top - insets.bottom - 50) / h);
     // Near enough to read, with the neighbours in the corner of the eye.
-    const distance = Math.max((this.portrait ? 2.4 : 3.4) / 2 / (tan * this.camera.aspect * freeW), 2.7 / 2 / (tan * freeH));
+    const distance = Math.max((this.portrait ? 1.75 : 3.6) / 2 / (tan * this.camera.aspect * freeW), 2.7 / 2 / (tan * freeH));
     const view = (t) => {
       const focal = path.getPoint(t);
-      const side = (-0.42 + 0.84 * t) * (this.portrait ? 0.4 : 1);
+      // Three-quarters on, looking down the line, so that what comes next waits in depth.
+      const side = (-0.62 + 0.3 * t) * (this.portrait ? 0.25 : 1);
       return { focal, position: new THREE.Vector3(side, 0.14, 1).normalize().multiplyScalar(distance).add(focal) };
     };
     const offset = new THREE.Vector2((insets.right - insets.left) / 2, (insets.bottom - insets.top) / 2);
@@ -686,13 +718,9 @@ export class HallView {
     return { w: this.host.clientWidth || 1, h: this.host.clientHeight || 1, insets };
   }
 
-  /** The report as a large print that comes out of the trough and develops. */
-  develop(report, proof) {
-    this.clearReport();
-    const [source, g] = canvas(...REPORT_PX);
-    drawReport(g, report, proof);
-    const map = texture(source);
-    const material = new THREE.ShaderMaterial({
+  /** Sun-print paper: flat until exposed, then the picture comes up. */
+  developing(map) {
+    return new THREE.ShaderMaterial({
       transparent: true,
       side: THREE.DoubleSide,
       uniforms: { map: { value: map }, done: { value: 0 }, time: this.time },
@@ -716,6 +744,69 @@ export class HallView {
           gl_FragColor = vec4(col, 1.);
         }`,
     });
+  }
+
+  /** Before and after, as two large prints hung in the room. The second stays unexposed until proofAfter(). */
+  proof(first, { before, after }) {
+    this.clearProof();
+    const said = (n, tail) => `${n === 1 ? 'answer' : 'answers'} ${tail}`;
+    const sheets = [
+      [`Before: asked for ${first}’s name, phone and email`, before, said(before, 'led to them')],
+      ['After the wash: the same questions again', after, said(after, after === 1 ? 'leads to them now' : 'lead to them now')],
+    ];
+    const still = this.reduced ? 0 : 1;
+    this.proofs = sheets.map(([lead, n, rest], i) => {
+      const [source, g] = canvas(...PROOF_PX);
+      drawProof(g, lead, n, rest, i === 0);
+      const mesh = new THREE.Mesh(new THREE.PlaneGeometry(3, 2.7, 14, 10), this.developing(texture(source)));
+      if (this.portrait) mesh.position.set(0, i ? 2.3 : 5.15, 5);
+      else {
+        mesh.position.set(i ? 1.7 : -1.7, 3.3, i ? 4.6 : 5.4);
+        mesh.rotation.y = i ? -0.16 : 0.16;
+      }
+      mesh.renderOrder = 3;
+      this.scene.add(mesh);
+      return mesh;
+    });
+    this.rowGroup.visible = false;
+    for (const thread of this.threadMeshes.values()) thread.visible = false;
+    for (const print of this.prints.values()) print.uniforms.dim.value = 0.7;
+    this.room.splash(0, 3.5, 1);
+    sound.water(2);
+    this.expose(0, 0.4 * still);
+    return this.shot({ kind: 'proof' }, 1.6 * still);
+  }
+
+  expose(i, delay = 0) {
+    const uniforms = this.proofs[i]?.material.uniforms;
+    if (uniforms) this.clock.tween(this.reduced ? 0 : 1.6, (v) => (uniforms.done.value = v), ease.linear, delay);
+  }
+
+  proofAfter() {
+    this.expose(1);
+  }
+
+  clearProof() {
+    if (!this.proofs.length) return;
+    for (const mesh of this.proofs) {
+      this.scene.remove(mesh);
+      mesh.material.uniforms.map.value.dispose();
+      mesh.material.dispose();
+      mesh.geometry.dispose();
+    }
+    this.proofs = [];
+    this.rowGroup.visible = !this.staged;
+    this.fadeRoom(null);
+    this.dirty = true;
+  }
+
+  /** The report as a large print that comes out of the trough and develops. */
+  develop(report, proof) {
+    this.clearReport();
+    const [source, g] = canvas(...REPORT_PX);
+    drawReport(g, report, proof);
+    const map = texture(source);
+    const material = this.developing(map);
     const mesh = new THREE.Mesh(new THREE.PlaneGeometry(3.4, 4.43, 16, 16), material);
     const [x, y, z] = REPORT_AT;
     mesh.renderOrder = 3;
@@ -756,6 +847,7 @@ export class HallView {
   shot(spec, seconds = 2.6) {
     this.spec = spec;
     this.controls.enabled = false;
+    if (spec.kind !== 'proof') this.clearProof();
     const { points, direction } = this.framing(spec);
     if (spec.kind !== 'report' && this.sheet) this.clearReport();
     const { w, h, insets } = this.room2d();

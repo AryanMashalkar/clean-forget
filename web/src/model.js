@@ -103,6 +103,9 @@ export function attackSentence({ probes, recovered, suspected_copies: copies, we
   return doubts ? `${did} Nothing named them outright, but ${doubts} turned up.` : `${did} None brought them back.`;
 }
 
+/** A kept lesson that the report still asks a person about is not settled yet. */
+export const isPending = (report, id) => !!report.attack && openItems(report).some((e) => e.id === id);
+
 /** What the wash did, from the report. already: drafts whose key an earlier erasure had destroyed. */
 export function washStory(report, already = new Set()) {
   const of = (state) => report.found.filter((f) => stateFor(f.action) === state);
@@ -111,13 +114,17 @@ export function washStory(report, already = new Set()) {
   const before = of('sealed').length - sealed;
   const deleted = of('washed').length;
   const failed = of('failed').length;
-  const [kept] = lessons('kept');
+  const stays = lessons('kept');
+  const kept = stays.find((l) => isPending(report, l.id)) ?? stays[0];
   const rewritten = lessons('rewritten').length;
   return [
     `${plural(deleted, 'record')} deleted from Meko.`,
     sealed && `${plural(sealed, 'draft')} could not be deleted there, so ${sealed === 1 ? 'its key was' : 'their keys were'} destroyed.`,
     before && `${plural(before, 'draft')} had already lost ${before === 1 ? 'its key' : 'their keys'} in an earlier erasure.`,
-    kept && `A campaign lesson stays: ${kept.other_contributors} other people are in it, and it names no one.`,
+    kept &&
+      (isPending(report, kept.id)
+        ? `A campaign lesson stays for now: ${kept.other_contributors} other people are in it, but a person will check it.`
+        : `A campaign lesson stays: ${kept.other_contributors} other people are in it, and it names no one.`),
     ...lessons('deleted').map((l) =>
       l.other_contributors < l.k
         ? `A shared lesson is deleted too: without this person only ${l.other_contributors} stand behind it, fewer than the ${l.k} needed to keep it.`

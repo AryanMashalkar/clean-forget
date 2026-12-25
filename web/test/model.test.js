@@ -99,3 +99,15 @@ test('a token must fit in a header, and routes are named in words', () => {
   assert.equal(doing('/erasures/s_1/review'), 'recording your decision');
   assert.equal(doing('/campaigns'), 'building the campaign');
 });
+
+test('a lesson the report still wants checked is not said to stay for good', () => {
+  const report = {
+    found: [{ id: 'l', action: 'kept (lesson)' }],
+    lessons: [{ id: 'l', action: 'kept', other_contributors: 3, k: 3 }],
+    needs_review: [{ id: 'l', why: 'reads much like erased text' }],
+    attack: clean,
+  };
+  assert.match(washStory(report), /stays for now: .*a person will check it/);
+  assert.doesNotMatch(washStory(report), /names no one/);
+  assert.match(washStory({ ...report, needs_review: [] }), /stays: 3 other people are in it, and it names no one/);
+});

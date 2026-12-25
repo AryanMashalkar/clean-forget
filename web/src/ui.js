@@ -17,7 +17,7 @@ export class UI {
       const node = $(s);
       return node && !node.hidden && node.getClientRects().length ? node.getBoundingClientRect() : null;
     };
-    const insets = { top: wide ? 56 : 66, right: 0, bottom: 0, left: 0 };
+    const insets = { top: 66, right: 0, bottom: 0, left: 0 };
     const stage = box('#lower');
     const panel = box('#panel');
     // On a phone with a panel open during the film, the captions move to the top.
