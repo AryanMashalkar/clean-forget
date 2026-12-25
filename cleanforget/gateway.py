@@ -132,6 +132,14 @@ class Gateway:
                     raise LeakError("ambiguous identifier: name the subject")
                 continue
             text = replaced
+        # A mailbox name alone is a token only for a subject being discussed. Anywhere else it may be plain
+        # words, so it is hidden and left for review.
+        for subject, kind, value in live:
+            alone = pii.handle_matcher(value) if kind == "email" else None
+            if alone:
+                ours = subject in set(scope)
+                text, count = pii.replace(alone, f"[{subject}:email]" if ours else "[id]", text)
+                weak |= {subject} if count and not ours else set()
         parts: dict[str, set[str]] = {}
         for subject, kind, value in live:
             if kind == "name":

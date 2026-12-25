@@ -189,18 +189,22 @@ def test_paraphrase_in_a_conversation_or_artifact_is_sent_to_review(app, dp):
 
 @pytest.mark.parametrize(
     "text",
-    [
-        "reach them on meena dot s84 at example dot com",
-        "meena.s84 (at) example (dot) com wrote",
-        "Meena S84 posted a review",
-        "meenas84 posted a review",
-    ],
+    ["reach them on meena dot s84 at example dot com", "meena.s84 (at) example (dot) com wrote"],
 )
-def test_spoken_emails_and_bare_handles(app, dp, text):
+def test_spoken_emails(app, dp, text):
     sid = app.vault.register([("email", "meena.s84@example.com")])
     safe, found, _ = app.gateway.redact(text)
     assert found == {sid} and "meena" not in safe.casefold()
     assert pii.strength(text, [("email", "meena.s84@example.com")]) == "strong"
+
+
+@pytest.mark.parametrize("text", ["Meena S84 posted a review", "meenas84 posted a review"])
+def test_bare_handles_are_hidden_and_reviewed(app, dp, text):
+    sid = app.vault.register([("email", "meena.s84@example.com")])
+    safe, found, weak = app.gateway.redact(text)
+    assert "meena" not in safe.casefold() and found == set() and weak == {sid}
+    assert app.gateway.redact(text, (sid,))[1] == {sid}  # declared as theirs: their token
+    assert pii.strength(text, [("email", "meena.s84@example.com")]) == "weak"
 
 
 def test_unregistered_spoken_email_is_refused_and_a_web_address_is_not(app):

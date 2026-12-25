@@ -506,9 +506,10 @@ def test_other_spellings_do_not_survive(app, dp, identifier, text):
     item = app.meko.call(
         "memory_add", datapack_id=dp, agent_id="rogue", conversation_id=app.gateway.thread(dp, "research"), text=text
     )["results"][0]["id"]
-    assert app.gateway.redact(text)[1] == {sid}
+    bare = identifier[0] == "email"  # a mailbox name alone may be plain words
+    assert app.gateway.redact(text)[2 if bare else 1] == {sid}
     report = app.eraser.erase(sid)
-    if identifier[0] == "address":  # an address is shared: alone, it sends a record to a person
+    if bare or identifier[0] == "address":  # not proof on its own: it sends a record to a person
         assert item in {r["id"] for r in report["needs_review"]} and report["status"] == "needs_review"
     else:
         assert item not in held(app, dp)

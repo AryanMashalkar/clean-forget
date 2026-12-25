@@ -149,7 +149,9 @@ Eraser ──────┘──> Attacker ──> searches, export, Context G
 
 1. **Gateway.** Names, phones, emails, addresses and ids of registered people become tokens such as
    `[s_1a2c9814ab25:phone]`, also with accents, a digit typed for a letter, a plural, `Rd` for `Road`, or an
-   email's mailbox name written alone (with or without its dots), or an email spelled out with "dot" and "at".
+   an email spelled out with "dot" and "at". A mailbox name written alone ("room.101" also reads as "room 101")
+   becomes their token only when they are named in `subjects`; anywhere else it is hidden as `[id]`, and on
+   erasure goes to review rather than being deleted.
    An address (which needs a house number) or an id (six characters with a digit) becomes a token only for a
    declared person, or the only one named; in anyone else's note it is hidden as `[address]` or `[id]` and
    noted for review. A single word of the name of someone not named in `subjects` becomes

@@ -38,7 +38,8 @@ _SPOKEN_EMAIL = re.compile(
 # "P r i y a" or "P.r.i.y.a": single letters kept apart to dodge matching.
 _SPACED = re.compile(r"(?<![^\W_])(?:[^\W\d_][\s.\-_*]+){2,}[^\W\d_](?![^\W_])")
 _DATE = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
-_LONG_NUMBER = re.compile(r"\d(?:[\s\-.()/_*]{0,2}\d){7,}")
+# A comma is left out: it groups amounts ("1,00,00,000").
+_LONG_NUMBER = re.compile(r"\d(?:[\s\-.()/_*|\u00b7\u2022]{0,2}\d){7,}")
 _PAN = re.compile(r"\b[A-Z]{5}\d{4}[A-Z]\b", re.I)
 _SPELLED = re.compile(r"(?:\b(?:zero|oh|one|two|three|four|five|six|seven|eight|nine)\b[\s,\-]*){6,}", re.I)
 _INTRODUCTION = re.compile(
@@ -90,7 +91,10 @@ def normalize(text: str) -> str:
     """NFKC, without invisible format characters, with look-alike letters folded to Latin."""
     text = unicodedata.normalize("NFKC", text)
     text = "".join(
-        str(unicodedata.decimal(c)) if c.isdecimal() else c for c in text if unicodedata.category(c) != "Cf"
+        str(unicodedata.decimal(c)) if c.isdecimal()
+        else "-" if unicodedata.category(c) == "Pd" or c == "\u2212"  # en dash, minus sign and the like
+        else c
+        for c in text if unicodedata.category(c) != "Cf"
     )
     dots = functools.partial(re.sub, _DOT, ".", flags=re.I)
     text = _SPOKEN_EMAIL.sub(lambda m: f"{dots(m[1])}@{dots(m[2] or m[3])}", text)
@@ -208,6 +212,19 @@ def valid(kind: str, value: str) -> bool:
     return kind == "id" and len(compact(text)) >= 6 and any(c.isdigit() for c in text)
 
 
+def handle_matcher(email: str) -> re.Pattern | None:
+    """The mailbox name written alone. It reads like ordinary words ("room 101", "summer sale"), so on its
+    own it never proves who is meant."""
+    local = handle(email)
+    if not local:
+        return None
+    # Also with the dots dropped. A handle with a digit may be spaced out ("Meena S84"); a name-like one may
+    # not, or every namesake written "John Smith" would be this mailbox.
+    gap = r"[\s._\-]*" if any(c.isdigit() for c in local) else r"[._\-]?"
+    parts = gap.join(re.findall(r"[^\W\d_]+|\d+", local))
+    return re.compile(rf"(?<![\w.+-])(?:{re.escape(local)}|{parts})(?![\w@+-]|\.\w)", re.I)
+
+
 def matcher(kind: str, value: str) -> re.Pattern:
     """A pattern for one identifier, tolerant of case, spacing and punctuation."""
     if kind == "phone":
@@ -219,13 +236,6 @@ def matcher(kind: str, value: str) -> re.Pattern:
     elif kind == "email":
         # The whole address only: "raj@x.com" is not inside "dhiraj@x.com", "su.raj@x.com" or "raj@x.com.au".
         body = rf"(?<![\w.+%\-])(?<!\w'){re.escape(normalize(value))}(?![\w\-]|\.\w)"
-        local = handle(value)
-        if local:
-            # Also with the dots dropped. A handle with a digit may be spaced out ("Meena S84"); a name-like
-            # one may not, or every namesake written "John Smith" would be this mailbox.
-            gap = r"[\s._\-]*" if any(c.isdigit() for c in local) else r"[._\-]?"
-            parts = gap.join(re.findall(r"[^\W\d_]+|\d+", local))
-            body += rf"|(?<![\w.+-])(?:{re.escape(local)}|{parts})(?![\w@+-]|\.\w)"
     else:
         spell = re.escape if kind == "id" else functools.partial(_variants, address=kind == "address")
         inner = rf"(?:(?!{WORD})[\s\S])*".join(map(spell, words(value)))
@@ -282,6 +292,8 @@ def strength(text: str, identifiers: list[tuple[str, str]]) -> str | None:
                 found = found or "weak"
         elif hit:
             return "strong"
+        if kind == "email" and (alone := handle_matcher(value)) and alone.search(text):
+            found = found or "weak"
         if kind == "name" and any(matcher("part", p).search(text) for p in name_parts(value)):
             found = found or "weak"
     return found
@@ -290,7 +302,7 @@ def strength(text: str, identifiers: list[tuple[str, str]]) -> str | None:
 def _disguised(text: str, kind: str, value: str) -> bool:
     """The identifier with its separators changed or dropped, still ending on word boundaries."""
     if kind == "phone":
-        return bool(matcher(kind, value).search(re.sub(r"[/_*]+", " ", text)))
+        return bool(matcher(kind, value).search(re.sub(r"[/_*,|\u00b7\u2022]+", " ", text)))
     needle = compact(unaccent(value))
     if kind == "email":  # another well-formed address is another mailbox, however alike
         own = normalize(value).casefold()

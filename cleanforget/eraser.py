@@ -298,6 +298,8 @@ class Eraser:
                 parts = pii.name_parts(value) if kind == "name" else []
                 for k, v in [(kind, value), *(("part", p) for p in parts)]:
                     text = pii.matcher(k, v).sub(" ", text)
+                if kind == "email" and (alone := pii.handle_matcher(value)):
+                    text = alone.sub(" ", text)
             if len(pii.words(text)) >= 5:
                 texts.add(text[:1000])
         # Their own notes go, and what is recorded as derived from other people is about those people.

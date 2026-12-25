@@ -136,3 +136,33 @@ def test_erasing_one_address_does_not_block_a_lookalike(app):
     assert app.vault.find("a.bose@example.com") == [] and app.vault.find("abose@example.com") == [b]
     app.vault.register([("name", "Ann Marie")])
     assert app.vault.find("Annmarie") == []
+
+
+@pytest.mark.parametrize("separator", ["\u2013", "\u2011", "\u2212", ",", " | ", "\u00b7"])
+def test_phone_with_odd_separators_is_found(separator):
+    assert pii.strength(f"Callback number 98123{separator}45678 noted", [("phone", "9812345678")]) == "strong"
+
+
+@pytest.mark.parametrize("email, text", [
+    ("kiran_12@example.com", "Kiran 12 month plan renewal is due"),
+    ("room.101@example.com", "Room 101 booked for Dhiraj Bansal"),
+    ("summer.sale@example.com", "Use code SummerSale"),
+])
+def test_mailbox_name_alone_never_deletes(email, text):
+    assert pii.strength(text, [("email", email)]) in (None, "weak")
+    assert pii.strength(f"Write to {email}", [("email", email)]) == "strong"
+
+
+@pytest.mark.parametrize("about_no_one", [True, False])
+def test_erasure_keeps_records_that_only_resemble_a_mailbox_name(app, about_no_one):
+    dp = app.datapack("customer")
+    a = app.vault.register([("name", "Asha Verma"), ("email", "kiran_12@example.com")])
+    b = app.vault.register([("name", "Dhiraj Bansal")])
+    theirs = app.gateway.remember(
+        dp, "research", "Kiran 12 month plan renewal is due",
+        () if about_no_one else (b,), about_no_one=about_no_one,
+    )
+    report = app.eraser.erase(a)
+    assert theirs in {r.id for r in app.gateway.records(dp)}
+    assert theirs in {f["id"] for f in report["needs_review"]}
+    assert report["status"] == "needs_review"
