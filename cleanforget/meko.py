@@ -53,12 +53,21 @@ class Record:
 
 
 class Meko:
-    def __init__(self, url: str, token_file: Path):
-        token = Path(token_file).read_text().strip()
-        # trust_env=False: Meko is local; never send its token through an HTTP proxy.
-        self.http = httpx.Client(
-            base_url=url, headers={"Authorization": f"Bearer {token}"}, timeout=90, trust_env=False
-        )
+    def __init__(self, url: str, token_file: Path, token: str = "", mcp_url: str = "", api_url: str = ""):
+        """url is a local Meko's. A linked service has the MCP and REST APIs at addresses of their own."""
+        self.mcp_url = mcp_url or url.rstrip("/") + "/mcp"
+        self.api_url = (api_url or url.rstrip("/") + "/api/v1").rstrip("/")
+        local = [self._loopback(u) for u in (self.mcp_url, self.api_url)]
+        for address, here in zip((self.mcp_url, self.api_url), local):
+            if not here and not address.startswith("https://"):
+                raise ValueError("a Meko that is not on this computer needs an https:// address: the token goes with every call")
+        token = token or Path(token_file).read_text().strip()
+        # A local Meko's token never goes through an HTTP proxy; a remote one is reached as the machine is set up.
+        self.http = httpx.Client(headers={"Authorization": f"Bearer {token}"}, timeout=90, trust_env=not all(local))
+
+    @staticmethod
+    def _loopback(url: str) -> bool:
+        return httpx.URL(url).host in ("127.0.0.1", "localhost", "::1")
 
     # -- transport ---------------------------------------------------------------------------
 
@@ -74,7 +83,7 @@ class Meko:
             "method": "tools/call",
             "params": {"name": tool, "arguments": args},
         }
-        response = self.http.post("/mcp", json=body, headers=headers)
+        response = self.http.post(self.mcp_url, json=body, headers=headers)
         response.raise_for_status()
         data = response.json()
         if "error" in data:
@@ -90,7 +99,7 @@ class Meko:
         return reply
 
     def rest(self, method: str, path: str, *, missing_ok: bool = False, **kwargs) -> httpx.Response:
-        response = self.http.request(method, "/api/v1" + path, **kwargs)
+        response = self.http.request(method, self.api_url + path, **kwargs)
         if response.status_code == 404 and missing_ok:
             return response
         if response.status_code == 404:

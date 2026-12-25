@@ -32,6 +32,10 @@ class Config:
     meko_token_file: Path = field(
         default_factory=lambda: Path(_env("MEKO_TOKEN_FILE", _token_file()))
     )
+    # For a Meko that is not the local one: the token itself (instead of the file) and separate addresses.
+    meko_token: str = field(default_factory=lambda: _env("MEKO_TOKEN", ""), repr=False)
+    meko_mcp_url: str = field(default_factory=lambda: _env("MEKO_MCP_URL", ""))
+    meko_api_url: str = field(default_factory=lambda: _env("MEKO_API_URL", ""))
     database_url: str = field(
         default_factory=lambda: _env("CF_DATABASE_URL", _database())
     )

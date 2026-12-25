@@ -33,8 +33,12 @@ web/dist/index.html: web/node_modules/.ok web/index.html web/vite.config.js $(sh
 web: setup web/dist/index.html
 	$(PY) -m cleanforget.web
 
+# What works against whatever Meko and model the environment points at. Needs no PostgreSQL.
+cloud-check: .venv/.ok
+	$(PY) -m cleanforget.cloudcheck
+
 stop:
 	scripts/meko.sh stop
 	scripts/postgres.sh stop
 
-.PHONY: setup demo test bench serve web stop
+.PHONY: setup demo test bench serve web cloud-check stop

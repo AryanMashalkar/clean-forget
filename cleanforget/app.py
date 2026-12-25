@@ -16,7 +16,8 @@ class App:
         self.config = config or Config()
         self.db = DB(self.config.database_url)
         self.vault = Vault(self.db, self.config.secrets_dir, self.config.suppression)
-        self.meko = Meko(self.config.meko_url, self.config.meko_token_file)
+        self.meko = Meko(self.config.meko_url, self.config.meko_token_file, self.config.meko_token,
+                         self.config.meko_mcp_url, self.config.meko_api_url)
         self.gateway = Gateway(self.db, self.vault, self.meko)
         self.llm = from_env()
         self.eraser = Eraser(self.gateway, self.llm, self.config.k_threshold,

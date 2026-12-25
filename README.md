@@ -146,10 +146,21 @@ the tests, demo and benchmark; **it has not run yet** (this repository is not pu
 | `CF_K_THRESHOLD` | `3`: contributors a lesson needs besides the erased person |
 | `CF_SUPPRESSION` | `on`: keep keyed hashes of erased identifiers |
 | `CF_LLM_URL`, `CF_LLM_API_KEY`, `CF_LLM_MODEL` | unset: a deterministic offline model |
+| `MEKO_MCP_URL`, `MEKO_API_URL`, `MEKO_TOKEN` | derived from `MEKO_URL` and the token file; set these for a Meko elsewhere (https only) |
+| `CF_PLAYBOOK` | `cf-erasure-playbook`: the Meko datapack for what erasures learn; `off` |
 
 With a model configured (any OpenAI-compatible chat URL), it chooses what segmentation selects and writes
 the draft and the lesson; it sees tokens only, and what it writes is redacted again. Tested against a local
 stand-in server, **not against a real model**.
+
+## Meko Cloud and a real model
+
+Set the variables above (see [.env.example](.env.example); keys stay out of the repository) and run
+`make cloud-check`. It tries each thing Clean Forget needs on a throwaway datapack of made-up text and says
+what worked. It passes against the local Meko. **It has not been run against Meko Cloud or a real model.**
+By Meko's own source (`docs/api.md`), three things used here are the local build's and not Meko Cloud's:
+datapack export, `knowledgebase_upload_file` and search `filters`. The erasure reads everything through the
+export, so **expect the eraser not to run on Meko Cloud as it stands.**
 
 ## Meko's self-learning
 
