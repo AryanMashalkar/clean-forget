@@ -66,6 +66,18 @@ class Gateway:
                 pass
             else:
                 raise MekoError("datapack_delete: the datapack is still there")
+            # Items elsewhere that were derived from this datapack keep what they inherited from it.
+            children = self.db.all(
+                "SELECT DISTINCT p.datapack_id, p.meko_id, p.parent_id FROM item_parents p "
+                "JOIN items i ON i.meko_id = p.parent_id WHERE i.datapack_id = %s AND p.datapack_id <> %s",
+                (datapack, datapack),
+            )
+            for child in children:
+                for subject in self.db.inherited([child["parent_id"]]):
+                    self.db.run(
+                        "INSERT INTO item_subjects VALUES (%s, %s, %s) ON CONFLICT DO NOTHING",
+                        (child["datapack_id"], child["meko_id"], subject),
+                    )
             with self.db.connect() as conn:
                 for table in ("flags", "unattributed", "reads", "weak_mentions", "item_parents", "item_subjects", "items"):
                     conn.execute(f"DELETE FROM {table} WHERE datapack_id = %s", (datapack,))
@@ -135,12 +147,19 @@ class Gateway:
             raise NotActive("unknown or erased subject")
 
     def _require_parents(self, datapack, parents) -> None:
+        """Parents may live in another datapack (a brand item derived from a customer memory)."""
         rows = self.db.all(
-            "SELECT meko_id FROM items WHERE datapack_id = %s AND meko_id = ANY(%s) AND deleted_at IS NULL",
-            (datapack, list(parents)),
+            "SELECT DISTINCT meko_id FROM items WHERE meko_id = ANY(%s) AND deleted_at IS NULL", (list(parents),)
         )
         if len(rows) != len(set(parents)):
             raise ValueError("unknown or deleted parent item")
+
+    def _require_item(self, datapack, meko_id) -> None:
+        if not self.db.one(
+            "SELECT 1 AS yes FROM items WHERE datapack_id = %s AND meko_id = %s AND deleted_at IS NULL",
+            (datapack, meko_id),
+        ):
+            raise ValueError("unknown or deleted item")
 
     def _prepare(self, datapack, texts, subjects, parents=(), about_no_one=False) -> tuple[list[str], dict]:
         """Redact texts. Also returns what to record: direct subjects, parents, weak mentions, and whether
@@ -152,18 +171,18 @@ class Gateway:
             safe.append(clean)
             found |= mentioned
             weak |= maybe
-        self._require_active(found | self._inherited(datapack, parents))
+        self._require_active(found | self._inherited(parents))
         return safe, {
             "subjects": found, "parents": parents, "weak": weak - found,
             "unattributed": not (found or parents or about_no_one),
             "flagged": any(map(self.vault.holds_erased_word, safe)),
         }
 
-    def _inherited(self, datapack, parents) -> set[str]:
+    def _inherited(self, parents) -> set[str]:
         """Subjects a child of these parents would carry. Finished erasures no longer pass down."""
         rows = self.db.all(
             "SELECT id FROM subjects WHERE id = ANY(%s) AND status <> 'erased'",
-            (list(self.db.inherited(datapack, parents)),),
+            (list(self.db.inherited(parents)),),
         )
         return {r["id"] for r in rows}
 
@@ -192,7 +211,7 @@ class Gateway:
 
     @_locked
     def promote(self, datapack, agent, meko_id) -> str:
-        self._require_parents(datapack, [meko_id])
+        self._require_item(datapack, meko_id)
         reply = self.meko.call(
             "memory_promote", datapack_id=datapack, agent_id=agent,
             conversation_id=self.thread(datapack, agent), memory_ids=[meko_id],
@@ -242,7 +261,7 @@ class Gateway:
         """Meko cannot delete artifacts, so one about people is stored encrypted under their keys."""
         (safe,), about = self._prepare(datapack, [text], subjects, parents, about_no_one)
         # Linked directly to everyone it is encrypted for, which is what read_artifact looks up.
-        found = about["subjects"] = about["subjects"] | self._inherited(datapack, parents)
+        found = about["subjects"] = about["subjects"] | self._inherited(parents)
         data = safe.encode()
         if found:
             # Who it is about stays in Postgres, so Meko holds no pseudonym in the clear.
@@ -276,7 +295,7 @@ class Gateway:
         """A reviewer says whom an item is about, after the fact."""
         if bool(subjects) == about_no_one:
             raise ValueError("name the subjects, or say it is about no one, not both")
-        self._require_parents(datapack, [meko_id])
+        self._require_item(datapack, meko_id)
         self._require_active(set(subjects))
         for subject in subjects:
             self.db.run(
@@ -299,7 +318,7 @@ class Gateway:
     @_locked
     def keep(self, datapack, agent, meko_id) -> str:
         """A person approves a learning (Meko's keep-as-memory)."""
-        self._require_parents(datapack, [meko_id])
+        self._require_item(datapack, meko_id)
         if not self.meko.keep(datapack, [meko_id]):
             raise ValueError("not a learning that can be kept")
         self.db.run("UPDATE items SET approved = true WHERE datapack_id = %s AND meko_id = %s", (datapack, meko_id))
@@ -345,7 +364,7 @@ class Gateway:
     @_locked
     def memory(self, datapack, agent, meko_id) -> str:
         """One memory's text, by id."""
-        self._require_parents(datapack, [meko_id])
+        self._require_item(datapack, meko_id)
         reply = self.meko.call(
             "memory_get_by_id", datapack_id=datapack, conversation_id=self.thread(datapack, agent), memory_id=meko_id
         )
@@ -355,7 +374,7 @@ class Gateway:
     @_locked
     def trace(self, datapack, agent, conversation_id) -> list[dict]:
         """Another agent's decision trace: its turns with their reasoning and plan."""
-        self._require_parents(datapack, [conversation_id])
+        self._require_item(datapack, conversation_id)
         reply = self.meko.rest("GET", f"/datapacks/{datapack}/conversations/{conversation_id}").json()
         self._seen(datapack, agent, conversation_id)
         return reply["data"]["conversation"]["thread"]

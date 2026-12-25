@@ -5,6 +5,7 @@ CF_LLM_API_KEY and CF_LLM_MODEL to use a real one. No other credential is ever r
 """
 
 import os
+import re
 
 import httpx
 
@@ -20,6 +21,13 @@ class OfflineLLM:
         text = " ".join(TOKEN.sub(" ", n) for n in notes).lower()
         top = sorted((s for s in signals if s in text), key=lambda s: (-text.count(s), s))[:3]
         return "Campaign learning: customers in this segment respond to " + ", ".join(top or ["relevance"]) + "."
+
+    def select(self, question: str, notes: list[str]) -> list[int]:
+        """Which notes the campaign should use."""
+        return list(range(len(notes)))
+
+    def draft(self, brand: list[str], notes: list[str]) -> str:
+        return "Campaign draft\n" + "\n".join(brand + notes)
 
 
 class HttpLLM(OfflineLLM):
@@ -42,6 +50,21 @@ class HttpLLM(OfflineLLM):
         return self._ask(
             "Write one sentence of campaign learning from these notes. Mention no person, token or detail "
             "that fits only one customer.\n" + "\n".join(TOKEN.sub("a customer", n) for n in notes)
+        )
+
+    def select(self, question, notes):
+        numbered = "\n".join(f"{i}. {n}" for i, n in enumerate(notes))
+        reply = self._ask(
+            "Which numbered notes help answer the campaign question? Reply with the numbers only, separated "
+            f"by commas.\nQuestion: {question}\n{numbered}"
+        )
+        return sorted({int(n) for n in re.findall(r"\d+", reply) if int(n) < len(notes)})
+
+    def draft(self, brand, notes):
+        return self._ask(
+            "Write a short campaign message in the brand voice from these customer notes. Keep any "
+            "[bracketed] tokens exactly as they are and add no names, numbers or addresses.\n"
+            "Brand voice: " + " ".join(brand) + "\nNotes:\n" + "\n".join(notes)
         )
 
 

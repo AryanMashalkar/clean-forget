@@ -84,16 +84,14 @@ class DB:
                         (datapack, meko_id, value),
                     )
 
-    def inherited(self, datapack: str, ids) -> set[str]:
-        """Subjects of these items and of everything they were derived from."""
+    def inherited(self, ids) -> set[str]:
+        """Subjects of these items and of everything they were derived from, in any datapack."""
         rows = self.all(
             "WITH RECURSIVE up(id) AS ("
             "  SELECT unnest(%(m)s::text[])"
             "  UNION SELECT p.parent_id FROM item_parents p JOIN up ON p.meko_id = up.id"
-            "  WHERE p.datapack_id = %(d)s"
-            ") SELECT DISTINCT s.subject_id FROM item_subjects s JOIN up ON s.meko_id = up.id "
-            "WHERE s.datapack_id = %(d)s",
-            {"d": datapack, "m": list(ids)},
+            ") SELECT DISTINCT s.subject_id FROM item_subjects s JOIN up ON s.meko_id = up.id",
+            {"m": list(ids)},
         )
         return {r["subject_id"] for r in rows}
 
@@ -101,16 +99,15 @@ class DB:
         """Ids of everything tied to the subjects, directly or through any chain of parents."""
         rows = self.all(
             "WITH RECURSIVE tree(id) AS ("
-            "  SELECT meko_id FROM item_subjects WHERE datapack_id = %(d)s AND subject_id = ANY(%(s)s)"
+            "  SELECT meko_id FROM item_subjects WHERE subject_id = ANY(%(s)s)"
             "  UNION SELECT p.meko_id FROM item_parents p JOIN tree t ON p.parent_id = t.id"
-            "  WHERE p.datapack_id = %(d)s"
-            ") SELECT id FROM tree",
+            ") SELECT meko_id AS id FROM items WHERE datapack_id = %(d)s AND meko_id IN (SELECT id FROM tree)",
             {"d": datapack, "s": list(subjects)},
         )
         return {r["id"] for r in rows}
 
-    def contributors(self, datapack: str, meko_id: str, without: str) -> int:
-        others = self.inherited(datapack, [meko_id]) - {without}
+    def contributors(self, meko_id: str, without: str) -> int:
+        others = self.inherited([meko_id]) - {without}
         return self.one(
             "SELECT count(*) AS n FROM subjects WHERE id = ANY(%s) AND status = 'active'", (list(others),)
         )["n"]

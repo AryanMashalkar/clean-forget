@@ -523,3 +523,29 @@ def test_plural_and_misspelt_single_words_go_to_review_not_to_deletion(app, dp):
     assert report["status"] == "needs_review" and set(items) <= set(held(app, dp))
     assert set(items) <= {r["id"] for r in report["needs_review"]}
     assert pii.handle("marketing@example.com") is None and pii.handle("ravikant@example.com") is None
+
+
+# R2-9 -- what one datapack derives from another goes too
+def test_lineage_crosses_datapacks(app, dp):
+    sid, other = person(app, "Ulmar Fenwicke"), person(app, "Marisol Quennet")
+    mine = app.gateway.remember(dp, "research", "Takes calls on Fridays.", (sid,))
+    brand = app.datapack("brand")
+    derived = app.gateway.remember(brand, "copy", "Friday is a good day to ring.", parents=(mine,))
+    second = app.gateway.remember(brand, "copy", "Plan the Friday round.", parents=(derived,))
+    theirs = app.gateway.remember(dp, "research", "Prefers tea.", (other,))
+    kept = app.gateway.remember(brand, "copy", "Offer tea samples.", parents=(theirs,))
+    with pytest.raises(ValueError):
+        app.gateway.promote(dp, "copy", derived)  # reading and acting stay within the datapack named
+    report = app.eraser.erase(sid)
+    assert {derived, second} <= {f["id"] for f in report["found"]}
+    assert not {derived, second} & set(held(app, brand)) and kept in held(app, brand)
+
+
+def test_dropping_a_datapack_keeps_what_was_inherited_from_it(app, dp):
+    sid = person(app, "Ulmar Fenwicke")
+    mine = app.gateway.remember(dp, "research", "Takes calls on Fridays.", (sid,))
+    brand = app.datapack("brand")
+    derived = app.gateway.remember(brand, "copy", "Friday is a good day to ring.", parents=(mine,))
+    app.gateway.delete_datapack(dp)
+    report = app.eraser.erase(sid)
+    assert derived in {f["id"] for f in report["found"]} and derived not in held(app, brand)

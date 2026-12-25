@@ -1,6 +1,9 @@
 """The campaign team: research, segmentation and copy agents sharing Meko context."""
 
-from .gateway import _LETTERS, Gateway
+import httpx
+
+from .gateway import _LETTERS, Gateway, LeakError
+from .llm import OfflineLLM
 
 
 class Team:
@@ -23,10 +26,17 @@ class Team:
         """Pick what the campaign should use, and leave the choice as a decision trace for the others."""
         hits = [h for h in self.gw.search(self.customer, "segmentation", question) if h["source"] == "memory"]
         known = self._known()
-        ids = list(dict.fromkeys(h["id"] for h in hits if h["id"] in known))
+        found = {h["id"]: h["text"] for h in hits if h["id"] in known}
+        # The model is shown the question as it was redacted on the way into Meko, never as typed.
+        asked = self.gw.redact(question)[0]
+        try:
+            picked = self.llm.select(asked, list(found.values())) if found else []
+        except httpx.HTTPError:
+            picked = range(len(found))
+        ids = [list(found)[i] for i in picked]
         return self.gw.converse(
             self.customer, "segmentation",
-            [{"input": question, "output": "Selected.", "reasoning": "Matched the question.",
+            [{"input": question, "output": "Selected.", "reasoning": f"Chosen by {self.llm.name}.",
               "plan": [f"use {_code(i)}" for i in ids]}],
             parents=tuple(ids), title="segment trace",
         )
@@ -39,9 +49,12 @@ class Team:
             {codes[c] for t in turns for c in (line.removeprefix("use ") for line in t["plan"] or []) if c in codes}
         ))
         notes = [self.gw.memory(self.customer, "copy", i) for i in parents]
-        lesson = self.gw.remember(
-            self.customer, "copy", self.llm.lesson(notes), parents=parents, lesson=True
-        )
+        try:
+            lesson = self.gw.remember(self.customer, "copy", self.llm.lesson(notes), parents=parents, lesson=True)
+        except (LeakError, httpx.HTTPError):
+            lesson = self.gw.remember(
+                self.customer, "copy", OfflineLLM().lesson(notes), parents=parents, lesson=True
+            )
         self.gw.promote(self.customer, "copy", lesson)
         # Earlier learnings go into a draft only once a person has kept them (the new one still waits).
         approved = [
@@ -52,9 +65,17 @@ class Team:
         ]
         kept = [self.gw.memory(self.customer, "copy", i) for i in approved]
         brand = self.gw.search(self.brand, "copy", "brand voice guidelines")
-        draft = "Campaign draft\n" + "\n".join([h["text"] for h in brand[:1]] + kept + notes[:3])
-        # The draft quotes the notes, so it is derived from them and inherits their subjects.
-        artifact = self.gw.add_artifact(self.customer, "copy", draft, parents=parents + tuple(approved))
+        voice = [h["text"] for h in brand[:1]]
+        sources = parents + tuple(approved)
+        # The draft is written from the notes, so it is derived from them and inherits their subjects.
+        try:
+            artifact = self.gw.add_artifact(
+                self.customer, "copy", self.llm.draft(voice, kept + notes[:3]), parents=sources
+            )
+        except (LeakError, httpx.HTTPError):  # a model that fails or leaks: fall back to plain assembly
+            artifact = self.gw.add_artifact(
+                self.customer, "copy", OfflineLLM().draft(voice, kept + notes[:3]), parents=sources
+            )
         return {"lesson": lesson, "artifact": artifact, "sources": len(parents), "trace": trace}
 
     def _known(self) -> set[str]:

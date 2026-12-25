@@ -104,7 +104,7 @@ class Eraser:
             self._exposure(datapack, state)
         self._save(subject, state)  # before anything is deleted
         for datapack in records:
-            self._delete(datapack, subject, identifiers, records[datapack], state)
+            self._delete(datapack, subject, identifiers, records, state)
             self._forget_queries(datapack, subject, identifiers, state)
             self._save(subject, state)
 
@@ -305,14 +305,16 @@ class Eraser:
             if via not in entry["via"]:
                 entry["via"].append(via)
 
-    def _delete(self, datapack, subject, identifiers, records, state) -> None:
+    def _delete(self, datapack, subject, identifiers, packs, state) -> None:
+        records = packs[datapack]
+        everywhere = [r for found in packs.values() for r in found]  # a lesson's sources may be elsewhere
         present = {(r.store, r.id): r for r in records}
         lessons = self._lessons(datapack)
         for entry in state["found"].values():
             if entry["datapack"] != datapack or "action" in entry:
                 continue
             record = present.get((entry["store"], entry["id"]))
-            if record and record.id in lessons and self._keep_lesson(datapack, subject, record, identifiers, records, state):
+            if record and record.id in lessons and self._keep_lesson(datapack, subject, record, identifiers, everywhere, state):
                 entry["action"] = "kept (lesson)"
             elif record and not self.meko.delete(datapack, record, self.gw.thread(datapack, "eraser")):
                 encrypted = "\nCFENC1:" in record.text
@@ -370,7 +372,7 @@ class Eraser:
             return entry["action"] == "kept"
         data = json.loads(record.text)
         text = data.get("text") or data.get("memory") or ""
-        others = self.db.contributors(datapack, record.id, subject)
+        others = self.db.contributors(record.id, subject)
         prints = set(state["prints"])
 
         def clean(candidate: str) -> bool:
@@ -397,7 +399,7 @@ class Eraser:
                     "SELECT parent_id FROM item_parents WHERE datapack_id = %s AND meko_id = %s", (datapack, record.id)
                 )
             }
-            gone = {e["id"] for e in state["found"].values() if e["datapack"] == datapack}
+            gone = {e["id"] for e in state["found"].values()}
             survivors = [r for r in records if r.id in parents - gone and r.store in ("memory", "promoted")]
             sources = [r.id for r in survivors]
             try:
