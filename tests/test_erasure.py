@@ -117,10 +117,8 @@ def test_writes_around_the_gateway_are_found_and_reported_honestly(app, world):
         return app.meko.call(tool, datapack_id=customer, conversation_id=thread, agent_id="rogue", **args)
 
     memory = raw("memory_add", text=f"{person['name']} phone {person['phone']}")["results"][0]["id"]
-    app.meko.call(
-        "memory_search", datapack_id=customer, conversation_id=thread, agent_id="rogue",
-        query=f"qqq {person['email']}",
-    )
+    # Meko keeps a search's text only when it answers poorly; this datapack has no knowledge base.
+    raw("knowledgebase_search", query=f"qqq {person['email']}")
     # Positive controls: the scanners do see raw data when it is there.
     assert any(person["email"] in q["query"] for q in app.meko.questions(customer))
     assert meko_bytes([person["name"]]) == [person["name"]]

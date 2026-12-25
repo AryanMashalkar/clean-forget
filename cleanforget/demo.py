@@ -11,8 +11,10 @@ BRAND = "Brand voice: warm, short sentences, never pushy. Festival offers go out
 
 
 def fake_customer(rng: random.Random) -> dict:
-    syllables = ["va", "ri", "ko", "ma", "ne", "shu", "ta", "li", "dra", "pe"]
-    word = lambda: "".join(rng.choice(syllables) for _ in range(3)).capitalize()  # noqa: E731
+    # 160,000 possible words: invented names must not collide with ones an earlier run left on disk.
+    syllables = ["va", "ri", "ko", "ma", "ne", "shu", "ta", "li", "dra", "pe",
+                 "zo", "qui", "bha", "lu", "fen", "gor", "hi", "ju", "xa", "wo"]
+    word = lambda: "".join(rng.choice(syllables) for _ in range(4)).capitalize()  # noqa: E731
     first, last = word(), word()
     return {
         "name": f"{first} {last}",
