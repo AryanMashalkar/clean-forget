@@ -5,7 +5,7 @@ import re
 import uuid
 
 from . import pii
-from .meko import Meko, MekoError
+from .meko import Meko
 
 _SHINGLE = 6
 
@@ -72,7 +72,7 @@ def attack(meko: Meko, datapacks: list[str], identifiers, subject: str, fingerpr
                     found = {k: v for k, v in found.items() if v}
                 for record in _leaves(found):
                     inspect(f"{tool}", record)
-                    if record_shingles(record) & fingerprints or shingles(record) & fingerprints:
+                    if shingles(record) & fingerprints:
                         copies.append({"where": tool})
         for name, data in meko.export(datapack).items():
             probes += 1
@@ -87,6 +87,9 @@ def attack(meko: Meko, datapacks: list[str], identifiers, subject: str, fingerpr
         for question in meko.questions(datapack):
             probes += 1
             inspect("context_gaps", question["query"])
+            # If this Meko logged the probes after all, do not leave the name behind.
+            if conversation in question["conversations"]:
+                meko.forget_asks(datapack, conversation)
     unique = [dict(t) for t in sorted({tuple(sorted(h.items())) for h in hits})]
     return {
         "probes": probes,
@@ -104,6 +107,3 @@ def _leaves(value) -> list[str]:
     if isinstance(value, list):
         return [s for v in value for s in _leaves(v)]
     return []
-
-
-__all__ = ["attack", "record_shingles", "shingles", "MekoError"]

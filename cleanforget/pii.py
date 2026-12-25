@@ -24,7 +24,10 @@ def normalize(text: str) -> str:
     """NFKC, without invisible format characters, with look-alike letters folded to Latin."""
     text = unicodedata.normalize("NFKC", text)
     text = "".join(c for c in text if unicodedata.category(c) != "Cf")
-    return text.translate(_CONFUSABLES)
+    # Only fold words that mix scripts, so that real Cyrillic or Greek text is left alone.
+    return re.sub(
+        r"\w+", lambda m: m[0].translate(_CONFUSABLES) if re.search("[A-Za-z]", m[0]) else m[0], text
+    )
 
 
 def compact(text: str) -> str:
@@ -49,6 +52,15 @@ def matcher(kind: str, value: str) -> re.Pattern:
         return re.compile(re.escape(normalize(value)), re.I)
     body = r"[\W_]*".join(map(re.escape, words(value)))
     return re.compile(rf"(?<![^\W_]){body}(?![^\W_])", re.I)
+
+
+def replace(pattern: re.Pattern, replacement: str, text: str) -> tuple[str, int]:
+    """Substitute outside tokens only, so that a customer named "Name" cannot corrupt them."""
+    chunks, total = re.split(r"(\[s_[0-9a-f]{12}:[a-z]+\])", text), 0
+    for i in range(0, len(chunks), 2):
+        chunks[i], n = pattern.subn(replacement, chunks[i])
+        total += n
+    return "".join(chunks), total
 
 
 def mentions(text: str, identifiers: list[tuple[str, str]]) -> bool:

@@ -54,12 +54,13 @@ class Gateway:
         order = {"email": 0, "phone": 1, "address": 2, "id": 3, "name": 4}
         # Subjects in scope win when two people share a value; longer values go first.
         for subject, kind, value in sorted(live, key=lambda r: (order[r[1]], -len(r[2]), r[0] not in scope)):
-            owners = [s for s, k, v in live if k == kind and pii.compact(v) == pii.compact(value)]
-            if subject not in scope and len(owners) > 1 and pii.matcher(kind, value).search(text):
-                if not set(owners) & set(scope):
+            owners = {s for s, k, v in live if k == kind and pii.compact(v) == pii.compact(value)}
+            replaced, count = pii.replace(pii.matcher(kind, value), f"[{subject}:{kind}]", text)
+            if count and len(owners) > 1 and subject not in scope:
+                if not owners & set(scope):
                     raise LeakError("ambiguous identifier: name the subject")
                 continue
-            text = pii.matcher(kind, value).sub(f"[{subject}:{kind}]", text)
+            text = replaced
         parts: dict[str, set[str]] = {}
         for subject, kind, value in live:
             if kind == "name":
@@ -67,14 +68,11 @@ class Gateway:
                     if len(part) >= 3:
                         parts.setdefault(part.casefold(), set()).add(subject)
         for part, owners in parts.items():
-            pattern = pii.matcher("part", part)
-            outside = pii.TOKEN.split(text)  # tokens hold no names; only test the rest
-            if not any(pattern.search(chunk) for chunk in outside[::2]):
-                continue
             candidates = owners & set(scope) or owners
-            if len(candidates) != 1:
+            replaced, count = pii.replace(pii.matcher("part", part), f"[{min(candidates)}:name]", text)
+            if count and len(candidates) != 1:
                 raise LeakError("ambiguous name: name the subject")
-            text = pattern.sub(f"[{next(iter(candidates))}:name]", text)
+            text = replaced
         text = self.vault.suppress_text(text)
         reasons = pii.leak_reasons(text, [(k, v) for _, k, v in live])
         if reasons:
@@ -234,8 +232,6 @@ class Gateway:
             hits.append({"source": "knowledge", "id": promoted or r["document_id"], "text": r["chunk_text"]})
         conversation = results.get("conversation") or {}
         for r in conversation.get("hits") or []:
-            hits.append(
-                {"source": "conversation", "id": r.get("conversation_id"), "text": r.get("chunk_text") or r.get("text", "")}
-            )
+            hits.append({"source": "conversation", "id": r["conversation_id"], "text": r["content"]})
         self.token_savings = reply.get("token_savings", {})
         return hits

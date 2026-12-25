@@ -14,7 +14,7 @@ class App:
     def __init__(self, config: Config | None = None):
         self.config = config or Config()
         self.db = DB(self.config.database_url)
-        self.vault = Vault(self.db, self.config.secrets_dir)
+        self.vault = Vault(self.db, self.config.secrets_dir, self.config.suppression)
         self.meko = Meko(self.config.meko_url, self.config.meko_token_file)
         self.gateway = Gateway(self.db, self.vault, self.meko)
         self.llm = from_env()

@@ -4,6 +4,8 @@ import random
 import secrets
 
 from .app import App
+from .config import Config
+from .db import fresh_url
 
 BRAND = "Brand voice: warm, short sentences, never pushy. Festival offers go out in the morning."
 
@@ -24,7 +26,7 @@ def identifiers(person: dict) -> list[tuple[str, str]]:
 
 
 def main() -> None:
-    app = App()
+    app = App(Config(database_url=fresh_url(Config().database_url, "demo")))
     customer, brand = app.gateway.create_datapack("customer"), app.gateway.create_datapack("brand")
     team = app.team(customer, brand)
     app.gateway.add_knowledge(brand, "research", BRAND)

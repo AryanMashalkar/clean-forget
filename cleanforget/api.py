@@ -1,0 +1,171 @@
+"""HTTP API. Every route but /health needs the bearer token in <secrets dir>/api.token."""
+
+import hmac
+
+from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.responses import JSONResponse
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from pydantic import BaseModel, Field
+
+from .app import App
+from .gateway import LeakError, NotActive
+from .meko import MekoError
+from .vault import Suppressed, _key_file
+
+Text = Field(min_length=1, max_length=20_000)
+
+
+class SubjectIn(BaseModel):
+    name: str | None = None
+    phone: str | None = None
+    email: str | None = None
+    address: str | None = None
+    id: str | None = None
+
+
+class About(BaseModel):
+    subjects: list[str] = []
+    parents: list[str] = []
+
+
+class MemoryIn(About):
+    text: str = Text
+    agent: str = "research"
+    lesson: bool = False
+
+
+class Turn(BaseModel):
+    input: str = Text
+    output: str = Text
+    reasoning: str = ""
+    plan: list[str] = []
+
+
+class ConversationIn(About):
+    turns: list[Turn] = Field(min_length=1)
+    agent: str = "research"
+    title: str = "conversation"
+
+
+class DocumentIn(About):
+    text: str = Text
+    agent: str = "research"
+
+
+class SearchIn(BaseModel):
+    query: str = Text
+    agent: str = "segmentation"
+    subjects: list[str] = []
+
+
+class CampaignIn(BaseModel):
+    question: str = Text
+
+
+class ErasureIn(BaseModel):
+    subject_id: str | None = None
+    identifier: str | None = None
+
+
+def create_app(services: App | None = None) -> FastAPI:
+    svc = services or App()
+    token = _key_file(svc.config.secrets_dir / "api.token").hex()
+    bearer = HTTPBearer(auto_error=False)
+
+    def authorised(credentials: HTTPAuthorizationCredentials | None = Depends(bearer)):
+        if not credentials or not hmac.compare_digest(credentials.credentials.encode(), token.encode()):
+            raise HTTPException(401, "missing or wrong bearer token", headers={"WWW-Authenticate": "Bearer"})
+
+    api = FastAPI(title="Clean Forget", version="1.0", description=__doc__)
+    api.state.token = token
+    for error, status in ((LeakError, 422), (NotActive, 409), (Suppressed, 409), (ValueError, 400), (MekoError, 502)):
+        api.add_exception_handler(
+            error, lambda request, exc, status=status: JSONResponse({"detail": str(exc)}, status)
+        )
+
+    # The default 422 body echoes the input, which may be personal data.
+    from fastapi.exceptions import RequestValidationError
+
+    def invalid(request: Request, exc: RequestValidationError):
+        return JSONResponse({"detail": [{"loc": e["loc"], "msg": e["msg"]} for e in exc.errors()]}, 422)
+
+    api.add_exception_handler(RequestValidationError, invalid)
+
+    @api.get("/health")
+    def health():
+        return {"ok": True, "llm": svc.llm.name}
+
+    private = [Depends(authorised)]
+    customer = lambda: svc.datapack("customer")  # noqa: E731
+    gw = svc.gateway
+
+    @api.post("/subjects", status_code=201, dependencies=private)
+    def register(body: SubjectIn):
+        return {"subject_id": svc.vault.register([(k, v) for k, v in body.model_dump().items() if v])}
+
+    @api.post("/memories", status_code=201, dependencies=private)
+    def remember(body: MemoryIn):
+        return {"id": gw.remember(customer(), body.agent, body.text, body.subjects, body.parents, body.lesson)}
+
+    @api.post("/memories/{item_id}/promote", dependencies=private)
+    def promote(item_id: str):
+        return {"id": gw.promote(customer(), "copy", item_id)}
+
+    @api.post("/conversations", status_code=201, dependencies=private)
+    def converse(body: ConversationIn):
+        turns = [t.model_dump() for t in body.turns]
+        return {"id": gw.converse(customer(), body.agent, turns, body.subjects, body.parents, body.title)}
+
+    @api.post("/knowledge", status_code=201, dependencies=private)
+    def knowledge(body: DocumentIn):
+        return {"id": gw.add_knowledge(customer(), body.agent, body.text, body.subjects, body.parents)}
+
+    @api.post("/artifacts", status_code=201, dependencies=private)
+    def artifact(body: DocumentIn):
+        return {"id": gw.add_artifact(customer(), body.agent, body.text, body.subjects, body.parents)}
+
+    @api.get("/artifacts/{item_id}", dependencies=private)
+    def read_artifact(item_id: str):
+        return {"text": gw.read_artifact(customer(), "copy", item_id)}
+
+    @api.post("/search", dependencies=private)
+    def search(body: SearchIn):
+        hits = gw.search(customer(), body.agent, body.query, body.subjects)
+        return {"hits": hits, "token_savings": gw.token_savings}
+
+    @api.post("/campaigns", status_code=201, dependencies=private)
+    def campaign(body: CampaignIn):
+        team = svc.team()
+        return team.copy(team.segmentation(body.question))
+
+    @api.post("/erasures", dependencies=private)
+    def erase(body: ErasureIn):
+        subjects = [body.subject_id] if body.subject_id else svc.vault.find(body.identifier or "")
+        if not subjects:
+            raise HTTPException(404, "no such subject")
+        if len(subjects) > 1:
+            raise HTTPException(409, {"detail": "several subjects match: erase by subject_id", "subjects": subjects})
+        return svc.eraser.erase(subjects[0])
+
+    @api.get("/erasures/{subject_id}", dependencies=private)
+    def report(subject_id: str):
+        return svc.eraser.report(subject_id)
+
+    @api.get("/reports/verify", dependencies=private)
+    def verify():
+        return svc.eraser.verify_chain()
+
+    @api.get("/subjects/{subject_id}/items", dependencies=private)
+    def items(subject_id: str):
+        return svc.db.all(
+            "SELECT i.datapack_id, i.meko_id, i.kind, i.agent_id, i.deleted_at FROM items i "
+            "JOIN item_subjects s USING (datapack_id, meko_id) WHERE s.subject_id = %s",
+            (subject_id,),
+        )
+
+    @api.get("/metrics", dependencies=private)
+    def metrics():
+        """Meko's own context-size and token-savings estimates for the customer datapack."""
+        return svc.meko.call("datapack_metrics", datapack_id=customer(), conversation_id=gw.thread(customer(), "research"))
+
+    return api

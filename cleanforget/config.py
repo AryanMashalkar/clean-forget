@@ -23,5 +23,7 @@ class Config:
         )
     )
     secrets_dir: Path = field(default_factory=lambda: Path(_env("CF_SECRETS_DIR", str(ROOT / ".secrets"))))
+    # Keep keyed hashes of erased identifiers, to stop them being written back.
+    suppression: bool = field(default_factory=lambda: _env("CF_SUPPRESSION", "on") != "off")
     # Distinct contributors a lesson needs to outlive one of them being erased.
     k_threshold: int = field(default_factory=lambda: int(_env("CF_K_THRESHOLD", "3")))

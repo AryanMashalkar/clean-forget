@@ -1,5 +1,6 @@
 """PostgreSQL: connections, schema, the lineage graph and the erasure lock."""
 
+import uuid
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -9,6 +10,14 @@ from psycopg.rows import dict_row
 SCHEMA = (Path(__file__).parent / "schema.sql").read_text()
 # Writers hold this shared, an erasure exclusively: nothing about a subject lands mid-erasure.
 _LOCK = 0x636C6561
+
+
+def fresh_url(url: str, prefix: str) -> str:
+    """A connection string bound to a new, empty schema (demo, tests, benchmark)."""
+    schema = f"{prefix}_{uuid.uuid4().hex[:10]}"
+    with psycopg.connect(url, autocommit=True) as conn:
+        conn.execute(f'CREATE SCHEMA "{schema}"')
+    return f"{url} options=-csearch_path={schema}"
 
 
 class DB:

@@ -45,8 +45,8 @@ def _key_file(path, size=32) -> bytes:
 
 
 class Vault:
-    def __init__(self, db: DB, secrets_dir):
-        self.db = db
+    def __init__(self, db: DB, secrets_dir, suppression: bool = True):
+        self.db, self.suppression = db, suppression
         self._master = _key_file(secrets_dir / "master.key")
         self._mac_key = _key_file(secrets_dir / "suppression.key")
 
@@ -108,18 +108,21 @@ class Vault:
             {s for s, k, v in self.live() if self._mac(k, identifier) == self._mac(k, v) and pii.compact(identifier)}
         )
 
-    def shred(self, subject: str) -> None:
+    def shred(self, subject: str, then=None) -> None:
+        """Destroy the key and identifiers. then(conn) runs in the same transaction."""
         identifiers = [(k, v) for _, k, v in self.live(subject)]
         macs = [self._mac(k, v) for k, v in identifiers]
         macs += [self._mac("name", p) for k, v in identifiers if k == "name" for p in pii.words(v) if len(p) >= 3]
         with self.db.connect() as conn:
-            for mac in macs:
+            for mac in macs if self.suppression else []:
                 conn.execute("INSERT INTO suppression VALUES (%s) ON CONFLICT DO NOTHING", (mac,))
             conn.execute("DELETE FROM identifiers WHERE subject_id = %s", (subject,))
             conn.execute(
                 "UPDATE subjects SET wrapped_key = NULL, status = 'erased', erased_at = now() WHERE id = %s",
                 (subject,),
             )
+            if then:
+                then(conn)
         # Remove the dead row versions that still hold the wrapped key. The WAL and backups keep
         # copies until they rotate; the erasure report says so.
         with self.db.connect() as conn:
@@ -139,7 +142,7 @@ class Vault:
             if self._mac("phone", m.group()) in banned:
                 spans.append(m.span())
         tokens = list(pii.re.finditer(r"[^\W_]+", text))
-        for size in range(8, 0, -1):
+        for size in range(12, 0, -1):
             for i in range(len(tokens) - size + 1):
                 start, end = tokens[i].start(), tokens[i + size - 1].end()
                 if self._mac("name", text[start:end]) in banned:

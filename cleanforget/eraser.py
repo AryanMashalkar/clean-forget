@@ -7,16 +7,19 @@ import time
 import uuid
 from datetime import datetime, timezone
 
+import httpx
+
 from . import pii
 from .attacker import attack, record_shingles
-from .gateway import Gateway, NotActive
+from .gateway import Gateway, LeakError, NotActive
 from .meko import Record
 
 GENESIS = "0" * 64
 LIMITATIONS = [
     "Backups, PostgreSQL WAL, filesystem free space (including SQLite free pages in Meko) and any "
     "LLM provider logs are not covered; this report does not claim their deletion.",
-    "Keyed hashes of the erased identifiers are kept to refuse re-ingestion (pseudonymous data).",
+    "Keyed hashes of the erased identifiers are kept (unless CF_SUPPRESSION=off) to stop re-ingestion. "
+    "This is pseudonymous data: whoever holds the hashes and their key can test or brute-force phone numbers.",
     "Personal facts written without any registered identifier and without lineage cannot be detected.",
 ]
 
@@ -57,8 +60,7 @@ class Eraser:
         for datapack in datapacks:
             fingerprints |= self._erase_datapack(datapack, subject, identifiers, report, boilerplate)
         fingerprints -= boilerplate
-        self.vault.shred(subject)
-        report["key"] = "destroyed: tokens and encrypted artifacts for this subject can no longer be resolved"
+        # Attack while the identifiers are still to hand: if anything here fails, a retry has them.
         result = attack(self.meko, datapacks, identifiers, subject, frozenset(fingerprints))
         # An artifact that cannot be deleted is fine only if it is ciphertext under the destroyed key.
         unsafe = [n for n in report["not_deletable"] if not n["harmless"]]
@@ -68,6 +70,7 @@ class Eraser:
         )
         report["duration_seconds"] = round(time.monotonic() - started, 3)
         report["limitations"] = LIMITATIONS
+        report["key"] = "destroyed: tokens and encrypted artifacts for this subject can no longer be resolved"
         return self._seal(subject, report)
 
     def _erase_datapack(self, datapack, subject, identifiers, report, boilerplate) -> set:
@@ -121,7 +124,7 @@ class Eraser:
                 # Meko keeps a deleted memory's old values in its history, with no API to remove them.
                 if record.store in ("memory", "promoted") and "identifier" in methods:
                     report["not_deletable"].append(
-                        {"id": record.id, "what": "memory history holds raw identifiers written around the gateway",
+                        {"id": record.id, "what": "memory history holds identifiers written in clear, around or before the gateway",
                          "remedy": "datapack_delete", "harmless": False}
                     )
             else:
@@ -166,9 +169,15 @@ class Eraser:
             )
             entry["action"] = "kept"
             return True
-        rewritten = self.llm.rewrite(text, subject) if others >= self.k else ""
-        if clean(rewritten) and rewritten != text:
-            safe, _ = self.gw.redact(rewritten)
+        safe = ""
+        if others >= self.k:
+            try:
+                rewritten = self.llm.rewrite(text, subject)
+                if clean(rewritten) and rewritten != text:
+                    safe, _ = self.gw.redact(rewritten)
+            except (LeakError, httpx.HTTPError):
+                safe = ""  # a model that fails or leaks never blocks an erasure: the lesson goes
+        if safe:
             new = self.meko.call(
                 "memory_add", datapack_id=datapack, agent_id="eraser",
                 conversation_id=self.gw.thread(datapack, "eraser"), text=safe,
@@ -181,6 +190,12 @@ class Eraser:
                 )
             ]
             self.db.add_item(datapack, new, "memory", "eraser", keep, lesson=True)
+            if record.store == "promoted":
+                self.meko.call(
+                    "memory_promote", datapack_id=datapack, agent_id="eraser",
+                    conversation_id=self.gw.thread(datapack, "eraser"), memory_ids=[new],
+                )
+                self.db.run("UPDATE items SET kind = 'promoted' WHERE datapack_id = %s AND meko_id = %s", (datapack, new))
             entry.update(action="rewritten", replacement=new)
         else:
             entry["action"] = "deleted"
@@ -196,14 +211,20 @@ class Eraser:
 
     def _seal(self, subject: str, report: dict) -> dict:
         body = json.dumps(report, sort_keys=True, separators=(",", ":"))
-        with self.db.connect() as conn:
+        sealed = {}
+
+        def record(conn):
             row = conn.execute("SELECT hash FROM reports ORDER BY seq DESC LIMIT 1").fetchone()
-            prev = row["hash"] if row else GENESIS
-            digest = hashlib.sha256((prev + body).encode()).hexdigest()
+            sealed["prev"] = row["hash"] if row else GENESIS
+            sealed["hash"] = hashlib.sha256((sealed["prev"] + body).encode()).hexdigest()
             conn.execute(
                 "INSERT INTO reports (subject_id, body, prev_hash, hash) VALUES (%s, %s, %s, %s)",
-                (subject, body, prev, digest),
+                (subject, body, sealed["prev"], sealed["hash"]),
             )
+
+        # One transaction: there is never a destroyed key without its report.
+        self.vault.shred(subject, then=record)
+        digest, prev = sealed["hash"], sealed["prev"]
         for datapack in self.db.datapacks("customer")[-1:]:
             self.meko.call(
                 "artifact_put", datapack_id=datapack, agent_id="eraser",
