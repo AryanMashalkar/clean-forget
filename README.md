@@ -153,16 +153,20 @@ Eraser ──────┘──> Attacker ──> searches, export, Context G
    An address (which needs a house number) or an id (six characters with a digit) becomes a token only for a
    declared person, or the only one named; in anyone else's note it is hidden as `[address]` or `[id]` and
    noted for review. A single word of the name of someone not named in `subjects` becomes
-   `[name]`. Text that still looks personal is refused without quoting it, as is anything shaped like a token
+   `[name]`, and so is a full name that is part of a longer one ("Ravi Kumar Sharma") or sits in a note
+   declared about another customer. Text that still looks personal is refused without quoting it, as is anything shaped like a token
    that was never issued. Only five agent names are accepted.
 2. **Attribution fails closed.** A write names its `subjects`, its `parents`, or says `about_no_one`. One
    that does none, and in which no registered person is recognised, is accepted but listed (`GET /review`),
    and **no report is `complete` while it stands** (`POST /items/{id}/attribute` settles it).
 3. **Lineage.** Subjects are inherited through any number of generations, across datapacks.
 4. **Erasure.** Items tied to the person by lineage, token, the turn Meko extracted them from, or a phone,
-   email or full name (whole words) are deleted, over a full export of each datapack; artifacts lose their
+   whole email address or full name (whole words) are deleted, over a full export of each datapack; artifacts lose their
    key and count as shredded only then. **An address or id alone deletes nothing**: households and numbers
-   are shared, so such a record goes to review. A single name word never deletes anything either. Writes wait
+   are shared, so such a record goes to review. A single name word never deletes anything either. A full
+   name alone does not delete a record when it is part of a longer name, is written as one plain word
+   ("Annmarie" for "Ann Marie"), the record is another customer's, or another customer's name is the same
+   or holds it: all of these go to review. Writes wait
    while an erasure runs. What was found is journalled (ids and keyed hashes, no wording) before anything is
    deleted.
 5. **Sweep.** Before deleting, Meko's memory and knowledge are searched (unrecorded) with the wording of the
@@ -180,8 +184,8 @@ Eraser ──────┘──> Attacker ──> searches, export, Context G
    say. `POST /erasures/{subject_id}/review` with `item_id` and `decision` (`keep` or `delete`) settles a
    reviewed item; deleting one also shreds the artifacts made from it and lists its other children. Chained by SHA-256, stored in PostgreSQL and as a Meko artifact with no personal data. Publish the
    chain head elsewhere if it must resist a database admin.
-9. **Afterwards.** Their full name, phone, email, mailbox name, address and ids cannot be written back
-   (`[erased]`). One word of the name is left alone (it is shared by too many people) and the item is listed
+9. **Afterwards.** Their full name, phone, email, mailbox name, address (also with `Rd` for `Road` and the
+   like) and ids cannot be written back (`[erased]`). One word of the name is left alone (it is shared by too many people) and the item is listed
    in `GET /review`. If they come back, `POST /subjects` with `fresh_consent: true` lifts the block and
    records that it did.
 
@@ -239,8 +243,13 @@ likely do worse.
 - The sweep's thresholds (0.55 cosine; 60% shared words) were chosen on a handful of examples; expect both
   false alarms and misses. For conversations and artifacts it is word overlap only, so a paraphrase in other
   words passes. An erasure takes about 6 seconds in the benchmark.
-- Two customers with the same full name cannot be told apart in text that nobody scoped: a record written
-  around the gateway, or before registration, that names one is deleted when the other is erased.
+- An unregistered person with exactly the same full name cannot be told apart: a record naming them that
+  nobody declared about another customer is deleted. A longer name is noticed only by its capital letters
+  ("ravi kumar sharma" in lower case counts as "Ravi Kumar"), and a capitalised word beside a name ("Then
+  Ravi Kumar rang") sends an undeclared record to review instead of deleting it.
+- The write block errs the other way: after "Ann Marie" is erased, "Annmarie" is written as `[erased]`, and
+  while "Ann Marie" is registered a note saying "Annmarie" is refused.
+- A phone number followed or preceded by more digits after a space is still read as that phone.
 - A record holding a shared address or id keeps the erased person's report at `needs_review` until a person
   settles it, and keeping it means that value stays readable there.
 - The reviewer is not identified: whoever holds the API token can keep or delete a reviewed item.

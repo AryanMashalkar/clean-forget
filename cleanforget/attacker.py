@@ -22,23 +22,27 @@ def record_shingles(record: Record) -> set[tuple[str, ...]]:
 
 def attack(
     meko: Meko, datapacks: list[str], identifiers, subject: str, fingerprints=frozenset(), digest=None, reports=frozenset(),
-    read=None,
+    read=None, excused=frozenset(),
 ) -> dict:
     """identifiers: the erased person's (kind, value) pairs, held in memory only for this run.
 
     fingerprints: digest(shingle) of erased text. reports: SHA-256 of our own report artifacts, which
     name the erased pseudonym on purpose and are the only thing exempt. read(datapack) gives the records as
     a reader gets them (artifacts with a live key opened). An address or id alone is only "weak": others
-    share them.
+    share them. excused: ids of records in which their name alone proves nothing (another
+    customer's); those are only "weak", and so are searches and export lines that echo them.
     """
     hits, weak, copies, probes = [], [], [], 0
 
     def inspect(where: str, strings: list[str], raw: str, **at) -> None:
         found = {pii.strength(s, identifiers) for s in strings}
-        if "strong" in found:
+        name = "name" in found and at.get("id") not in excused
+        if "strong" in found or (name and not echo):
             hits.append({"where": where, "what": "identifier"})
         elif subject in raw:
             hits.append({"where": where, "what": "subject token"})
+        elif "name" in found and at.get("id"):
+            weak.append({"where": where, "what": "their name, in another customer's record", **at})
         elif "soft" in found:
             weak.append({"where": where, "what": "address or id", **at})
         elif "weak" in found:
@@ -47,6 +51,11 @@ def attack(
     def copied(strings: list[str]) -> bool:
         return any(digest(s) in fingerprints for text in strings for s in shingles(text)) if fingerprints else False
 
+    held = {d: (read or meko.records)(d) for d in datapacks}
+    echo = any(
+        r.id in excused and any(pii.strength(s, identifiers) == "name" for s in r.human)
+        for records in held.values() for r in records
+    )
     queries = [v for _, v in identifiers]
     queries += [p for k, v in identifiers if k == "name" for p in pii.name_parts(v)]
     queries += [pii.handle(v) for k, v in identifiers if k == "email" and pii.handle(v)]
@@ -67,7 +76,7 @@ def attack(
                 inspect(tool, strings, str(found))
                 if copied(strings):
                     copies.append({"where": tool})
-        records = (read or meko.records)(datapack)
+        records = held[datapack]
         ours = {r.id for r in records if r.sha256 in reports}
         for record in records:
             if record.id in ours:
@@ -86,7 +95,7 @@ def attack(
                 found = pii.strength(line, identifiers)
                 if found == "soft" and subject not in line:
                     weak.append({"where": "export:" + name.split("/")[0], "what": "address or id"})
-                if found == "strong":
+                if found == "strong" or (found == "name" and not echo):
                     hits.append({"where": "export:" + name.split("/")[0], "what": "identifier"})
                 elif subject in line:
                     hits.append({"where": "export:" + name.split("/")[0], "what": "subject token"})

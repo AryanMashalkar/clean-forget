@@ -118,7 +118,15 @@ class Gateway:
                     text, count = pii.replace(pii.matcher(kind, value), f"[{kind}]", text)
                     weak |= owners if count else set()
                 continue
-            replaced, count = pii.replace(pii.matcher(kind, value), f"[{subject}:{kind}]", text)
+            skip = None
+            if kind == "name" and subject not in set(scope):
+                # A name alone never files a record under someone when it was declared to be about another
+                # customer, nor when it is part of a longer name. The words are hidden and reviewed below.
+                sure = any(pii.matcher(k, v).search(text) for s, k, v in live if s == subject and k in ("email", "phone"))
+                if claim and subject not in claim and not sure:
+                    continue
+                skip = pii.another_name
+            replaced, count = pii.replace(pii.matcher(kind, value), f"[{subject}:{kind}]", text, skip)
             if count and len(owners) > 1 and subject not in preferred:
                 if not owners & preferred:
                     raise LeakError("ambiguous identifier: name the subject")

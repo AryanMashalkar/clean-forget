@@ -319,7 +319,7 @@ def test_datapack_vanishing_between_attempts(app, dp, monkeypatch):
 
 
 def test_full_name_split_over_lines_is_still_the_full_name():
-    assert pii.strength("Vexmara\nDolquin", [("name", "Vexmara Dolquin")]) == "strong"
+    assert pii.strength("Vexmara\nDolquin", [("name", "Vexmara Dolquin")]) == "name"
 
 
 # R2-5 -- a name squeezed out of two neighbouring words is not that name
@@ -336,7 +336,7 @@ def test_words_that_run_together_are_not_the_name(app, dp):
 def test_run_together_name_as_whole_words_is_still_found():
     name = [("name", "Kiran Sen")]
     for text in ("loved by #KiranSen", "K i r a n S e n", "kiran.sen"):
-        assert pii.strength(text, name) == "strong", text
+        assert pii.strength(text, name) == "name", text
     assert pii.strength("Kiran sent it", name) == "weak"
     assert pii.strength("ring 982/301/2345", [("phone", "9823012345")]) == "strong"
 

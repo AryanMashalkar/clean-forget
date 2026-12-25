@@ -43,22 +43,27 @@ def _sha(body: str) -> str:
 
 def _strength(record: Record, identifiers) -> str | None:
     found = {pii.strength(s, identifiers) for s in record.human}
-    if "strong" in found or pii.strength(record.agent_id, identifiers) == "strong":
-        return "strong"
-    return "soft" if "soft" in found else "weak" if "weak" in found else None
+    found.add(pii.strength(record.agent_id, identifiers))
+    return next((level for level in ("strong", "name", "soft", "weak") if level in found), None)
 
 
 def _content(text: str) -> set[str]:
     return {w.casefold() for w in pii.words(pii.TOKEN.sub(" ", text)) if len(w) >= 4} - _COMMON
 
 
-def theirs_turns(records, lineage, subject, identifiers) -> set[str]:
+def _identifies(record: Record, identifiers, excused) -> bool:
+    """A phone or email always does; a full name only in a record not excused from name matches."""
+    strength = _strength(record, identifiers)
+    return strength == "strong" or (strength == "name" and record.id not in excused)
+
+
+def theirs_turns(records, lineage, subject, identifiers, excused=frozenset()) -> set[str]:
     """Message ids of the turns of conversations that are about the person."""
     return {
         turn["id"]
         for r in records
         if r.store == "conversation"
-        and (r.id in lineage or subject in r.text or _strength(r, identifiers) == "strong")
+        and (r.id in lineage or subject in r.text or _identifies(r, identifiers, excused))
         for turn in json.loads(r.text).get("turns") or []
     }
 
@@ -95,6 +100,20 @@ class Eraser:
 
     # -- erasure ----------------------------------------------------------------------------------
 
+    def _excused(self, datapack, subject, identifiers) -> set[str]:
+        """Items a name alone never deletes: those recorded as another customer's, or all of them while
+        another customer's name is the same or holds theirs."""
+        others = [r["id"] for r in self.db.all("SELECT id FROM subjects WHERE id <> %s", (subject,))]
+        mine = [pii.compact(v) for k, v in identifiers if k == "name"]
+        namesake = any(
+            s != subject and k == "name" and any(m in pii.compact(v) for m in mine) for s, k, v in self.vault.live()
+        )
+        if namesake:
+            return {r["meko_id"] for r in self.db.all("SELECT meko_id FROM items WHERE datapack_id = %s", (datapack,))} | {
+                None  # and whatever lineage does not know
+            }
+        return self.db.descendants_of(datapack, *others)
+
     def _erase(self, subject: str) -> dict:
         started = time.monotonic()
         # From here on the gateway refuses new writes about them. A failure leaves 'erasing': retry.
@@ -125,9 +144,10 @@ class Eraser:
             left, maybe = self._check(datapack, subject, identifiers, own, state)
             not_deletable += left
             review += maybe
+        excused = set().union(*(self._excused(d, subject, identifiers) for d in records))
         result = attack(
             self.meko, list(records), identifiers, subject, frozenset(state["prints"]), self.vault.fingerprint, own,
-            read=self.gw.records,
+            read=self.gw.records, excused=excused,
         )
         for entry in state["found"].values():
             entry.setdefault("action", "not verified: datapack gone")  # it vanished between two attempts
@@ -185,7 +205,8 @@ class Eraser:
             lineage = self.db.descendants_of(datapack, subject)
             theirs = self.db.descendants_of(datapack, *everyone_else)
             lessons = self._lessons(datapack)
-            their_turns = theirs_turns(found, lineage, subject, identifiers)
+            excused = self._excused(datapack, subject, identifiers) - lineage
+            their_turns = theirs_turns(found, lineage, subject, identifiers, excused)
             for record in found:
                 if record.sha256 in own:
                     continue
@@ -194,7 +215,7 @@ class Eraser:
                     for name, hit in (
                         ("lineage", record.id in lineage),
                         ("token", subject in record.text),
-                        ("identifier", _strength(record, identifiers) == "strong"),
+                        ("identifier", _identifies(record, identifiers, excused)),
                         ("source turn", turns.get(record.id) in their_turns),
                     )
                     if hit
@@ -268,7 +289,7 @@ class Eraser:
         others = self.db.descendants_of(datapack, *everyone_else)
         found = {e["id"] for e in state["found"].values() if e["datapack"] == datapack}
         mine = [r for r in records if r.id in found and (
-            r.id in direct or subject in r.text or _strength(r, identifiers) == "strong"
+            r.id in direct or subject in r.text or _strength(r, identifiers) in ("strong", "name")
         )]
         texts = set()
         for text in (s for r in mine for s in r.human):
@@ -378,6 +399,7 @@ class Eraser:
         }
         lineage = self.db.descendants_of(datapack, subject)
         lessons = self._lessons(datapack)
+        excused = self._excused(datapack, subject, identifiers) - lineage
         left, review = [], []
         for record in self.gw.records(datapack):
             if record.sha256 in own:
@@ -386,7 +408,8 @@ class Eraser:
             strength = _strength(record, identifiers)
             theirs = record.id in lineage and record.id not in lessons
             if record.store != "artifact" and (
-                subject in record.text or strength == "strong" or (strength == "soft" and theirs)
+                subject in record.text or _identifies(record, identifiers, excused)
+                or (strength in ("soft", "name") and theirs)
             ):
                 left.append(
                     {"datapack": datapack, "id": record.id, "what": f"{record.store} still present after deletion",
@@ -394,6 +417,8 @@ class Eraser:
                 )
             elif record.id not in known:
                 review.append({**entry, "why": "not in lineage: written around the gateway, or a write that failed"})
+            elif strength == "name":
+                review.append({**entry, "why": "holds their name, but may be about someone else with it"})
             elif strength == "soft":
                 review.append({**entry, "why": "holds their address or id, but nothing else ties it to them"})
             elif record.id in mentioned or strength == "weak":
@@ -475,7 +500,7 @@ class Eraser:
 
     def _forget_queries(self, datapack, subject, identifiers, state) -> None:
         for question in self.meko.questions(datapack):
-            if subject in question["query"] or pii.strength(question["query"], identifiers) in ("strong", "soft"):
+            if subject in question["query"] or pii.strength(question["query"], identifiers) in ("strong", "name", "soft"):
                 for conversation in question["conversations"] or [""]:
                     state["queries"] += self.meko.forget_asks(datapack, conversation)
 

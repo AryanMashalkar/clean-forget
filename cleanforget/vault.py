@@ -51,7 +51,14 @@ class Vault:
         self._mac_key = _key_file(secrets_dir / "suppression.key")
 
     def _mac(self, kind: str, value: str) -> bytes:
-        canonical = pii.phone_digits(value) if kind == "phone" else pii.compact(pii.unaccent(value))
+        if kind == "phone":
+            canonical = pii.phone_digits(value)
+        elif kind == "email" and "@" in value:  # "a.b@x.com" and "ab@x.com" are two mailboxes
+            canonical = pii.normalize(value).strip().casefold()
+        elif kind == "address":
+            canonical = pii.short_forms(value)
+        else:
+            canonical = pii.compact(pii.unaccent(value))
         return hmac.new(self._mac_key, canonical.encode(), hashlib.sha256).digest()
 
     def fingerprint(self, words: tuple[str, ...]) -> str:
@@ -133,9 +140,12 @@ class Vault:
 
     def find(self, identifier: str) -> list[str]:
         """Live subjects with exactly this identifier."""
-        return sorted(
-            {s for s, k, v in self.live() if self._mac(k, identifier) == self._mac(k, v) and pii.compact(identifier)}
-        )
+        def same(kind, value):  # names word for word: "Annmarie" must not select "Ann Marie"
+            if kind == "name":
+                return [pii.compact(w) for w in pii.words(identifier)] == [pii.compact(w) for w in pii.words(value)]
+            return self._mac(kind, identifier) == self._mac(kind, value)
+
+        return sorted({s for s, k, v in self.live() if pii.compact(identifier) and same(k, v)})
 
     def shred(self, subject: str, then=None) -> None:
         """Destroy the key and identifiers. then(conn) runs in the same transaction."""
@@ -178,7 +188,13 @@ class Vault:
         for size in range(12, 0, -1):
             for i in range(len(tokens) - size + 1):
                 start, end = tokens[i].start(), tokens[i + size - 1].end()
-                if self._mac("name", text[start:end]) in banned:
+                run, before, after = text[start:end], text[:start], text[end:]
+                if pii.re.search(r"\d[\-/]$", before) or (run[-1].isdigit() and pii.re.match(r"[\-/.]\d", after)):
+                    continue  # a piece of a longer flat number or id
+                if self._mac("name", run) in banned:
+                    if not (run.replace(" ", "").isalpha() and pii.extended(text, start, end)):
+                        spans.append((start, end))
+                elif self._mac("address", run) in banned:
                     spans.append((start, end))
         out, last = [], 0
         for start, end in sorted(spans, key=lambda s: (s[0], -s[1])):
