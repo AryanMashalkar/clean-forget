@@ -300,7 +300,9 @@ export class HallView {
    * The camera goes with them, whoever asked for the change. */
   async wash(changes, model) {
     const clock = this.clock;
-    const framed = this.shot({ kind: 'basin', count: changes.length }, 1.6);
+    // With one print the camera keeps its pace exactly, or the print leaves the frame on the way.
+    const one = changes.length === 1;
+    const framed = this.shot({ kind: 'basin', count: changes.length }, one ? 1.5 : 1.6);
     sound.water();
     const flights = changes.map(({ print, item }, i) => {
       print.away = true;
@@ -326,7 +328,7 @@ export class HallView {
       }),
     );
     await clock.wait(0.7);
-    this.shot({ kind: 'ids', ids: changes.map((c) => c.item.id) }, 1.6);
+    this.shot({ kind: 'ids', ids: changes.map((c) => c.item.id) }, one ? 1.4 : 1.6);
     await Promise.all(
       flights.map((f, i) => {
         const back = f.back();
@@ -733,8 +735,8 @@ export class HallView {
         void main(){
           vec4 a = texture2D(map, u);
           if(a.a < .5) discard;
-          // Unexposed cyanotype paper is a flat yellow green; the picture comes up out of it, blotch by blotch.
-          vec3 raw = vec3(.66,.69,.42) + (noise(u*30.)-.5)*.07;
+          // Unexposed paper, pale blue and mottled where it was brushed on; the picture comes up out of it, blotch by blotch.
+          vec3 raw = mix(vec3(.54,.66,.77), vec3(.74,.82,.89), noise(u*vec2(2.5,3.5))*.7 + u.y*.3) + (noise(u*90.)-.5)*.035;
           float n = noise(u*vec2(3.,4.))*.6 + noise(u*13.)*.25 + (1.-u.y)*.3;
           float t = done*1.6 - .25;
           float in_ = smoothstep(n-.12, n+.12, t);

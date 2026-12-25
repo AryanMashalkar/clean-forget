@@ -100,15 +100,29 @@ export class FlatView {
 
   shot(spec) {
     const { behavior } = this;
-    const node = spec.ids && this.cards.get(spec.ids[0]);
-    if (node) node.scrollIntoView({ block: 'center', behavior });
-    else if (spec.kind === 'overview' || spec.kind === 'title') this.root.scrollTo({ top: 0, behavior });
+    if (spec.ids) {
+      // A shot of several cards goes to the lowest: that is the one the caption would cover.
+      const top = (id) => this.cards.get(id)?.offsetTop ?? -1;
+      this.focus = spec.ids.reduce((low, id) => (top(id) > top(low) ? id : low));
+      this.follow();
+    } else if (spec.kind === 'overview' || spec.kind === 'title') {
+      this.focus = null;
+      this.root.scrollTo({ top: 0, behavior });
+    }
     return Promise.resolve();
   }
 
   reframe() {
     const insets = this.insets();
     this.root.style.padding = `${insets.top + 16}px ${insets.right + 16}px ${insets.bottom + 24}px ${insets.left + 16}px`;
+    // So that "in view" means clear of the caption and the buttons, which lie over the scrolling page.
+    this.root.style.scrollPaddingBlock = `${insets.top}px ${insets.bottom}px`;
+    this.follow();
+  }
+
+  /** Bring the card last looked at back into view: the caption over it grows as facts are added. */
+  follow() {
+    this.cards.get(this.focus)?.scrollIntoView({ block: 'center', behavior: this.behavior });
   }
 
   volley() {
@@ -119,7 +133,10 @@ export class FlatView {
     this.root.classList.toggle('busy', on);
   }
 
-  explore() {}
+  explore(on) {
+    // While the viewer is looking around, the page is theirs to scroll.
+    if (on) this.focus = null;
+  }
   nudge() {}
   render() {}
   destroy() {

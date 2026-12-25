@@ -27,7 +27,7 @@ export const scenes = [
       const hall = ctx.data.Notes ? { ...ctx.hall, items: ctx.hall.items.filter((i) => i.role === 'brand') } : ctx.hall;
       ctx.apply({ ...withHall(ctx.emptyModel(), hall), target: null, safelight: false, hot: [], marks: [] });
       await ctx.view.shot({ kind: 'low' }, 0);
-      ctx.ui.caption('Four customers, one shared memory.', 'A team of AI agents markets to these people. Each line in this room holds what the team remembers about one of them. All four are invented for this demo.');
+      ctx.ui.caption('Four customers, one shared memory.', 'A team of AI agents markets to these people. Each line in this room is for what the team will remember about one of them. All four are invented for this demo.');
       await ctx.view.shot({ kind: 'overview' }, 3.5);
     },
   },
@@ -77,6 +77,8 @@ export const scenes = [
       ctx.ui.caption('The reader’s view.', 'An agent allowed to read gets the values back: the vault turns each token into what it stands for. Meko itself does not change.');
       await ctx.lens('reader');
       await ctx.clock.wait(2.8);
+      // The words go back with the picture, unless the viewer has chosen to stay in the reader's view.
+      if (ctx.userLens !== 'reader') ctx.ui.caption('As Meko holds it.', 'The prints are back to stand-in tokens.');
       await ctx.lens(ctx.userLens);
     },
   },
