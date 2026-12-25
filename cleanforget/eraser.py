@@ -43,6 +43,17 @@ def _strength(record: Record, identifiers) -> str | None:
     return "weak" if "weak" in found else None
 
 
+def theirs_turns(records, lineage, subject, identifiers) -> set[str]:
+    """Message ids of the turns of conversations that are about the person."""
+    return {
+        turn["id"]
+        for r in records
+        if r.store == "conversation"
+        and (r.id in lineage or subject in r.text or _strength(r, identifiers) == "strong")
+        for turn in json.loads(r.text).get("turns") or []
+    }
+
+
 class Eraser:
     def __init__(self, gateway: Gateway, llm, k_threshold: int = 3):
         self.gw, self.llm, self.k = gateway, llm, k_threshold
@@ -136,6 +147,7 @@ class Eraser:
             "needs_review": review,
             "datapacks_missing": missing,  # not verified: Meko no longer has them
             "context_gap_queries_deleted": state["queries"],
+            "memory_extractor": self.meko.extractor(),
             "attack": result,
             "duration_seconds": round(time.monotonic() - started, 3),
             "limitations": LIMITATIONS,
@@ -152,9 +164,11 @@ class Eraser:
         prints, boilerplate = set(state["prints"]), set()
         everyone_else = [r["id"] for r in self.db.all("SELECT id FROM subjects WHERE id <> %s", (subject,))]
         for datapack, found in records.items():
+            turns = self._adopt_extracted(datapack, found)
             lineage = self.db.descendants_of(datapack, subject)
             theirs = self.db.descendants_of(datapack, *everyone_else)
             lessons = self._lessons(datapack)
+            their_turns = theirs_turns(found, lineage, subject, identifiers)
             for record in found:
                 if record.sha256 in own:
                     continue
@@ -164,6 +178,7 @@ class Eraser:
                         ("lineage", record.id in lineage),
                         ("token", subject in record.text),
                         ("identifier", _strength(record, identifiers) == "strong"),
+                        ("source turn", turns.get(record.id) in their_turns),
                     )
                     if hit
                 ]
@@ -189,6 +204,35 @@ class Eraser:
         state["prints"] = sorted(prints - boilerplate)
         for datapack, found in records.items():
             self._sweep(datapack, subject, identifiers, found, state)
+
+    def _adopt_extracted(self, datapack, records) -> dict:
+        """Meko's memory extractor writes memories on its own, naming the turn each came from
+        (meko_message_id). Those from a conversation in the lineage become its children. Returns
+        {memory id: source message id}."""
+        conversation_of = {
+            turn["id"]: record.id
+            for record in records if record.store == "conversation"
+            for turn in json.loads(record.text).get("turns") or []
+        }
+        known = {r["meko_id"] for r in self.db.all("SELECT meko_id FROM items WHERE datapack_id = %s", (datapack,))}
+        sources = {}
+        for record in records:
+            if record.store not in ("memory", "promoted"):
+                continue
+            row = json.loads(record.text)
+            metadata = row.get("metadata") or {}
+            message = metadata.get("meko_message_id")
+            # A promoted memory carries the extractor's mark in "source" instead of its metadata.
+            source = metadata.get("meko_source") or row.get("source")
+            if source != "extract" or message not in conversation_of:
+                continue
+            sources[record.id] = message
+            if record.id not in known and conversation_of[message] in known:
+                self.db.add_item(
+                    datapack, record.id, record.store, record.agent_id or "extractor",
+                    parents=[conversation_of[message]],
+                )
+        return sources
 
     def _sweep(self, datapack, subject, identifiers, records, state) -> None:
         """Semantic sweep, before anything is deleted: search Meko with the wording of the person's own
@@ -376,7 +420,9 @@ class Eraser:
                     conversation_id=conversation, memory_ids=[new],
                 )
                 self.db.run("UPDATE items SET kind = 'promoted' WHERE datapack_id = %s AND meko_id = %s", (datapack, new))
-            entry.update(action="rewritten", replacement=new)
+            # Machine-written wording waits in Meko's learnings queue for a person, even if the old one was kept.
+            waiting = record.store != "promoted"
+            entry.update(action="rewritten", replacement=new, awaiting_review=waiting)
         else:
             entry["action"] = "deleted"
         return False

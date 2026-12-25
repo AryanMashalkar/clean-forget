@@ -198,6 +198,27 @@ class Meko:
             last = data["questions"][-1]
             params = {"state": "all", "after": last["last_at"], "after_key": last["key"]}
 
+    def learnings(self, datapack: str) -> list[dict]:
+        """Meko's learnings: memories nobody has kept or promoted yet (its review queue)."""
+        out, page = [], 1
+        while True:
+            data = self.rest(
+                "GET", "/memories", params={"datapack_id": datapack, "scope": "learnings", "page": page}
+            ).json()["data"]
+            out += data["memories"]
+            if page >= data["total_pages"]:
+                return out
+            page += 1
+
+    def keep(self, datapack: str, ids: list[str]) -> int:
+        reply = self.rest("POST", "/keep-as-memory", json={"datapack_id": datapack, "memory_ids": ids})
+        return reply.json()["data"]["updated"]
+
+    def extractor(self) -> dict:
+        """Whether Meko's self-learning (memory extraction) is on, and how many turns wait for it."""
+        data = self.rest("GET", "/settings/memory-extractor").json()["data"]
+        return {"enabled": data["enabled"], "queued_turns": data.get("queued", 0)}
+
     def calls(self, datapack: str) -> list[dict]:
         """Meko's call log, from the export: one row per tool call, with the memory ids a search returned."""
         lines = self.export(datapack).get("call_log.jsonl", b"").decode().splitlines()

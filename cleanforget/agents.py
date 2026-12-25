@@ -43,10 +43,18 @@ class Team:
             self.customer, "copy", self.llm.lesson(notes), parents=parents, lesson=True
         )
         self.gw.promote(self.customer, "copy", lesson)
+        # Earlier learnings go into a draft only once a person has kept them (the new one still waits).
+        approved = [
+            r["meko_id"] for r in self.gw.db.all(
+                "SELECT meko_id FROM items WHERE datapack_id = %s AND approved AND deleted_at IS NULL "
+                "ORDER BY meko_id LIMIT 3", (self.customer,)
+            )
+        ]
+        kept = [self.gw.memory(self.customer, "copy", i) for i in approved]
         brand = self.gw.search(self.brand, "copy", "brand voice guidelines")
-        draft = "Campaign draft\n" + "\n".join([h["text"] for h in brand[:1]] + notes[:3])
+        draft = "Campaign draft\n" + "\n".join([h["text"] for h in brand[:1]] + kept + notes[:3])
         # The draft quotes the notes, so it is derived from them and inherits their subjects.
-        artifact = self.gw.add_artifact(self.customer, "copy", draft, parents=parents)
+        artifact = self.gw.add_artifact(self.customer, "copy", draft, parents=parents + tuple(approved))
         return {"lesson": lesson, "artifact": artifact, "sources": len(parents), "trace": trace}
 
     def _known(self) -> set[str]:

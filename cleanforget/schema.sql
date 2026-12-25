@@ -72,3 +72,5 @@ CREATE TABLE IF NOT EXISTS unattributed (
   meko_id     text NOT NULL,
   PRIMARY KEY (datapack_id, meko_id)
 );
+-- A lesson a person approved (kept in Meko); campaign drafts use only these.
+ALTER TABLE items ADD COLUMN IF NOT EXISTS approved boolean NOT NULL DEFAULT false;

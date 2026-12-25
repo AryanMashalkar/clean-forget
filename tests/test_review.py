@@ -14,6 +14,7 @@ from cleanforget.api import create_app
 from cleanforget.attacker import attack
 from cleanforget.demo import identifiers
 from cleanforget.gateway import LeakError
+from cleanforget.vault import Shredded
 
 HINDI = "प्रियंका चतुर्वेदी"
 
@@ -399,3 +400,63 @@ def test_unrelated_text_is_not_swept_up(app, dp):
     other = app.gateway.remember(dp, "copy", "Festival discounts lift renewal numbers.", about_no_one=True)
     report = app.eraser.erase(sid)
     assert report["status"] == "complete" and other in held(app, dp)
+
+
+def extracted(app, datapack, conversation, text):
+    """A memory written as Meko's extractor writes one: its source turn in the metadata. The extractor
+    itself needs a signed-in Claude Code, so this stands in for it."""
+    turn = next(r for r in app.meko.records(datapack) if r.id == conversation)
+    return app.meko.call(
+        "memory_add", datapack_id=datapack, agent_id="research", conversation_id=conversation, text=text,
+        metadata={"meko_source": "extract", "meko_message_id": json.loads(turn.text)["turns"][0]["id"]},
+    )["results"][0]["id"]
+
+
+# R2-3 -- what Meko derived by itself goes with the turn it came from
+def test_extracted_memories_are_traced_to_their_turn(app, dp):
+    sid, other = person(app, "Ulmar Fenwicke"), person(app, "Marisol Quennet")
+    say = lambda s, t: app.gateway.converse(dp, "research", [{"input": t, "output": "Noted."}], (s,))  # noqa: E731
+    mine, theirs = say(sid, "I have dialysis on Fridays."), say(other, "I like green tea.")
+    plain = extracted(app, dp, mine, "Has a standing hospital visit.")
+    promoted = extracted(app, dp, mine, "Unavailable at the end of the week.")
+    app.meko.call("memory_promote", datapack_id=dp, agent_id="research", conversation_id=mine, memory_ids=[promoted])
+    kept = extracted(app, dp, theirs, "Drinks tea.")
+    report = app.eraser.erase(sid)
+    found = {f["id"]: f["found_by"] for f in report["found"]}
+    assert "source turn" in found[plain] and "source turn" in found[promoted]
+    left = held(app, dp)
+    assert not {plain, promoted} & set(left) and kept in left
+    assert report["status"] == "complete", report["needs_review"]
+    assert report["memory_extractor"] == app.meko.extractor()
+
+
+def test_extractor_end_to_end(app, dp):
+    """The real thing, where Meko's extractor has been turned on (`meko memory-extractor use claude`)."""
+    if not app.meko.extractor()["enabled"]:
+        pytest.skip("Meko's memory extractor is off: it needs a signed-in Claude Code")
+    sid = person(app, "Ulmar Fenwicke")
+    app.gateway.converse(dp, "research", [{"input": "Please remember I only take calls on Fridays.", "output": "Ok"}], (sid,))
+    app.meko.rest("POST", "/settings/memory-extractor/run", timeout=300)
+    learnt = [m["id"] for m in app.gateway.learnings(dp)]
+    assert learnt
+    app.eraser.erase(sid)
+    assert not set(learnt) & set(held(app, dp))
+
+
+# R2-3 -- learnings wait for a person, and only kept ones reach a draft
+def test_learnings_are_kept_by_a_person(app, world):
+    trace = world.team.segmentation("who wants calls, discounts, plans or email?")
+    first = world.team.copy(trace)
+    api = create_app(app)
+    client = TestClient(api, headers={"Authorization": f"Bearer {api.state.token}"})
+    note = world.notes[world.sid]["memory"]
+    waiting = {m["id"] for m in client.get("/learnings").json()["learnings"]}
+    assert note in waiting and first["lesson"] not in waiting  # promoted already
+    assert client.post(f"/memories/{note}/keep").status_code == 200
+    assert note not in {m["id"] for m in client.get("/learnings").json()["learnings"]}
+    draft = world.team.copy(trace)["artifact"]
+    assert app.db.one("SELECT approved FROM items WHERE meko_id = %s", (note,))["approved"]
+    assert app.db.all("SELECT 1 FROM reads WHERE meko_id = %s AND agent_id = 'copy'", (note,))
+    app.eraser.erase(world.sid)
+    with pytest.raises(Shredded):
+        app.gateway.read_artifact(world.customer, "copy", draft)

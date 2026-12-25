@@ -125,6 +125,14 @@ def create_app(services: App | None = None) -> FastAPI:
         gw.attribute(customer(), "copy", item_id, body.subjects, body.about_no_one)
         return {"id": item_id}
 
+    @api.get("/learnings", dependencies=private)
+    def learnings():
+        return {"learnings": gw.learnings(customer()), "extractor": svc.meko.extractor()}
+
+    @api.post("/memories/{item_id}/keep", dependencies=private)
+    def keep(item_id: str):
+        return {"id": gw.keep(customer(), "copy", item_id)}
+
     @api.post("/conversations", status_code=201, dependencies=private)
     def converse(body: ConversationIn):
         turns = [t.model_dump() for t in body.turns]

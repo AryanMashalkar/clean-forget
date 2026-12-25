@@ -283,6 +283,26 @@ class Gateway:
             )
         self.db.run("DELETE FROM unattributed WHERE datapack_id = %s AND meko_id = %s", (datapack, meko_id))
 
+    # -- Meko's self-learning: what is learnt waits as a "learning" until a person keeps it ------
+
+    def learnings(self, datapack) -> list[dict]:
+        rows = {r["meko_id"]: r for r in self.db.all(
+            "SELECT meko_id, is_lesson FROM items WHERE datapack_id = %s AND deleted_at IS NULL", (datapack,)
+        )}
+        return [
+            {"id": m["id"], "text": m["data"], "agent": m["agent_id"], "lesson": bool(rows.get(m["id"], {}).get("is_lesson"))}
+            for m in self.meko.learnings(datapack)
+        ]
+
+    @_locked
+    def keep(self, datapack, agent, meko_id) -> str:
+        """A person approves a learning (Meko's keep-as-memory)."""
+        self._require_parents(datapack, [meko_id])
+        if not self.meko.keep(datapack, [meko_id]):
+            raise ValueError("not a learning that can be kept")
+        self.db.run("UPDATE items SET approved = true WHERE datapack_id = %s AND meko_id = %s", (datapack, meko_id))
+        return meko_id
+
     # -- reads ----------------------------------------------------------------------------------
 
     @_locked
