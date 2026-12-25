@@ -2,6 +2,7 @@
 
 import hmac
 
+import psycopg
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -78,9 +79,11 @@ def create_app(services: App | None = None) -> FastAPI:
 
     api = FastAPI(title="Clean Forget", version="1.0", description=__doc__)
     api.state.token = token
-    for error, status in ((LeakError, 422), (NotActive, 409), (Suppressed, 409), (Shredded, 410), (ValueError, 400), (MekoError, 502)):
+    for error, status in ((LeakError, 422), (NotActive, 409), (Suppressed, 409), (Shredded, 410), (ValueError, 400), (MekoError, 502), (psycopg.DataError, 400)):
         api.add_exception_handler(
-            error, lambda request, exc, status=status: JSONResponse({"detail": str(exc)}, status)
+            error, lambda request, exc, status=status: JSONResponse(
+                {"detail": "invalid input" if isinstance(exc, psycopg.DataError) else str(exc)}, status
+            )
         )
 
     # The default 422 body echoes the input, which may be personal data.
@@ -157,11 +160,21 @@ def create_app(services: App | None = None) -> FastAPI:
 
     @api.get("/subjects/{subject_id}/items", dependencies=private)
     def items(subject_id: str):
-        return svc.db.all(
-            "SELECT i.datapack_id, i.meko_id, i.kind, i.agent_id, i.deleted_at FROM items i "
-            "JOIN item_subjects s USING (datapack_id, meko_id) WHERE s.subject_id = %s",
-            (subject_id,),
-        )
+        return [
+            row
+            for datapack in svc.db.datapacks()
+            for row in svc.db.all(
+                "SELECT datapack_id, meko_id, kind, agent_id, deleted_at FROM items "
+                "WHERE datapack_id = %s AND meko_id = ANY(%s)",
+                (datapack, list(svc.db.descendants_of(datapack, subject_id))),
+            )
+        ]
+
+    @api.delete("/datapacks/{datapack}", dependencies=private)
+    def delete_datapack(datapack: str):
+        """Drop a whole datapack: the remedy when a report lists something that cannot be deleted."""
+        gw.delete_datapack(datapack)
+        return {"deleted": datapack}
 
     @api.get("/metrics", dependencies=private)
     def metrics():

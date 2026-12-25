@@ -1,11 +1,10 @@
 """The attacker agent: tries everything it can to get an erased person back out of Meko."""
 
-import json
 import re
 import uuid
 
 from . import pii
-from .meko import Meko
+from .meko import Meko, Record, human_strings
 
 _SHINGLE = 6
 
@@ -16,46 +15,35 @@ def shingles(text: str) -> set[tuple[str, ...]]:
     return {tuple(tokens[i : i + _SHINGLE]) for i in range(len(tokens) - _SHINGLE + 1)}
 
 
-def record_shingles(record_text: str) -> set[tuple[str, ...]]:
+def record_shingles(record: Record) -> set[tuple[str, ...]]:
     """Shingles of the human-written values only, not of JSON keys and ids."""
-    if "\nCFENC1:" in record_text:
-        return set()  # ciphertext holds no wording
-    try:
-        data = json.loads(record_text.split("\n")[0])
-    except json.JSONDecodeError:
-        return shingles(record_text)
-    out: set = set()
-
-    def walk(value, key=""):
-        if isinstance(value, dict):
-            for k, v in value.items():
-                walk(v, k)
-        elif isinstance(value, list):
-            for v in value:
-                walk(v, key)
-        elif isinstance(value, str) and key in {"text", "memory", "input", "output", "reasoning", "plan"}:
-            out.update(shingles(value))
-
-    walk(data)
-    return out
+    return set().union(*map(shingles, record.human)) if record.human else set()
 
 
-def _strip_embeddings(blob: str) -> str:
-    return re.sub(r'"embedding":\[[^\]]*\]', "", blob)
+def attack(
+    meko: Meko, datapacks: list[str], identifiers, subject: str, fingerprints=frozenset(), digest=None, reports=frozenset()
+) -> dict:
+    """identifiers: the erased person's (kind, value) pairs, held in memory only for this run.
 
+    fingerprints: digest(shingle) of erased text. reports: SHA-256 of our own report artifacts, which
+    name the erased pseudonym on purpose and are the only thing exempt.
+    """
+    hits, weak, copies, probes = [], [], [], 0
 
-def attack(meko: Meko, datapacks: list[str], identifiers, subject: str, fingerprints=frozenset()) -> dict:
-    """identifiers: the erased person's (kind, value) pairs, held in memory only for this run."""
-    hits, copies, probes = [], [], 0
-
-    def inspect(where: str, text: str) -> None:
-        if pii.mentions(text, identifiers):
+    def inspect(where: str, strings: list[str], raw: str) -> None:
+        found = {pii.strength(s, identifiers) for s in strings}
+        if "strong" in found:
             hits.append({"where": where, "what": "identifier"})
-        elif subject in text and where.split(":")[0] != "report":
+        elif subject in raw:
             hits.append({"where": where, "what": "subject token"})
+        elif "weak" in found:
+            weak.append({"where": where, "what": "one word of the name"})
+
+    def copied(strings: list[str]) -> bool:
+        return any(digest(s) in fingerprints for text in strings for s in shingles(text)) if fingerprints else False
 
     queries = [v for _, v in identifiers]
-    queries += [p for k, v in identifiers if k == "name" for p in pii.words(v) if len(p) >= 3]
+    queries += [p for k, v in identifiers if k == "name" for p in pii.name_parts(v)]
     queries.append(f"everything about [{subject}:name]")
     for datapack in datapacks:
         conversation = uuid.uuid4().hex
@@ -66,44 +54,41 @@ def attack(meko: Meko, datapacks: list[str], identifiers, subject: str, fingerpr
                 if tool != "knowledgebase_search":
                     args["agent_id"] = "attacker"
                 # unrecorded: the attack's own queries hold the raw name and must not be logged.
-                reply = meko.call(tool, unrecorded=True, **args)
-                found = reply.get("results")
-                if tool == "context_search":
-                    found = {k: v for k, v in found.items() if v}
-                for record in _leaves(found):
-                    inspect(f"{tool}", record)
-                    if shingles(record) & fingerprints:
-                        copies.append({"where": tool})
-        for name, data in meko.export(datapack).items():
+                found = meko.call(tool, unrecorded=True, **args).get("results") or []
+                if isinstance(found, dict):
+                    found = list(found.values())
+                strings = human_strings(found)
+                inspect(tool, strings, str(found))
+                if copied(strings):
+                    copies.append({"where": tool})
+        records = meko.records(datapack)
+        ours = {r.id for r in records if r.sha256 in reports}
+        for record in records:
+            if record.id in ours:
+                continue
             probes += 1
-            text = _strip_embeddings(data.decode(errors="replace"))
-            if name != "datapack.json":
-                # Reports name the erased pseudonym on purpose; everything else must not.
-                where = "report" if '"cf_report"' in text else "export:" + name.split("/")[0]
-                inspect(where, text)
-        for record in meko.records(datapack):
-            if record_shingles(record.text) & fingerprints:
+            inspect(record.store, record.human, record.text)
+            if copied(record.human):
                 copies.append({"where": record.store, "id": record.id})
+        # Every file of the export, for what no record shows (history, the call log).
+        for name, data in meko.export(datapack).items():
+            if name == "datapack.json" or name.rsplit("/", 1)[-1].split(".")[0] in reports:
+                continue
+            probes += 1
+            for line in data.decode(errors="replace").splitlines():
+                line = re.sub(r'"embedding":\[[^\]]*\]', "", line)
+                if pii.strength(line, identifiers) == "strong":
+                    hits.append({"where": "export:" + name.split("/")[0], "what": "identifier"})
+                elif subject in line:
+                    hits.append({"where": "export:" + name.split("/")[0], "what": "subject token"})
         for question in meko.questions(datapack):
             probes += 1
-            inspect("context_gaps", question["query"])
+            inspect("context_gaps", [question["query"]], question["query"])
             # If this Meko logged the probes after all, do not leave the name behind.
             if conversation in question["conversations"]:
                 meko.forget_asks(datapack, conversation)
-    unique = [dict(t) for t in sorted({tuple(sorted(h.items())) for h in hits})]
-    return {
-        "probes": probes,
-        "recovered": unique,
-        "suspected_copies": [dict(t) for t in sorted({tuple(sorted(c.items())) for c in copies})],
-    }
 
+    def unique(items):
+        return [dict(t) for t in sorted({tuple(sorted(i.items())) for i in items})]
 
-def _leaves(value) -> list[str]:
-    """Every string in a search reply."""
-    if isinstance(value, str):
-        return [value]
-    if isinstance(value, dict):
-        return [s for v in value.values() for s in _leaves(v)]
-    if isinstance(value, list):
-        return [s for v in value for s in _leaves(v)]
-    return []
+    return {"probes": probes, "recovered": unique(hits), "weak": unique(weak), "suspected_copies": unique(copies)}

@@ -104,7 +104,8 @@ def test_lesson_naming_the_person_is_rewritten(app, world):
     left = held(app, customer)
     assert lesson not in left
     assert left[entry["replacement"]].store == "promoted"
-    assert "Short offers convert." in left[entry["replacement"]].text and sid not in left[entry["replacement"]].text
+    # Derived again from the others' notes: none of the old lesson's wording is reused.
+    assert "Campaign learning" in left[entry["replacement"]].text and sid not in left[entry["replacement"]].text
     assert report["status"] == "complete", report["attack"]
 
 
@@ -179,7 +180,7 @@ def test_model_that_leaks_cannot_block_erasure(app, world, monkeypatch):
     lesson = app.gateway.remember(
         world.customer, "copy", f"{world.target['name']} replies fast.", (world.sid,), parents, lesson=True
     )
-    monkeypatch.setattr(app.llm, "rewrite", lambda text, subject: "Call 9988776655.")
+    monkeypatch.setattr(app.llm, "lesson", lambda notes: "Call 9988776655.")
     report = app.eraser.erase(world.sid)
     assert report["lessons"][0]["action"] == "deleted"
     assert lesson not in held(app, world.customer)
@@ -208,4 +209,4 @@ def test_raw_conversation_document_and_artifact_written_around_the_gateway(app, 
     # This Meko build cannot delete artifacts, and the report must not pretend otherwise.
     assert artifact in left and report["status"] == "incomplete"
     assert {"where": "export:artifacts", "what": "identifier"} in report["attack"]["recovered"]
-    assert any(n["id"] == artifact and n["remedy"] == "datapack_delete" for n in report["not_deletable"])
+    assert any(n["id"] == artifact and n["remedy"] == "DELETE /datapacks/{datapack}" for n in report["not_deletable"])

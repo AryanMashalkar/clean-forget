@@ -5,7 +5,6 @@ CF_LLM_API_KEY and CF_LLM_MODEL to use a real one. No other credential is ever r
 """
 
 import os
-import re
 
 import httpx
 
@@ -21,10 +20,6 @@ class OfflineLLM:
         text = " ".join(TOKEN.sub(" ", n) for n in notes).lower()
         top = sorted((s for s in signals if s in text), key=lambda s: (-text.count(s), s))[:3]
         return "Campaign learning: customers in this segment respond to " + ", ".join(top or ["relevance"]) + "."
-
-    def rewrite(self, lesson: str, subject: str) -> str:
-        """Drop the sentences that are about the subject."""
-        return " ".join(s for s in re.split(r"(?<=[.!?])\s+", lesson) if subject not in s).strip()
 
 
 class HttpLLM(OfflineLLM):
@@ -48,9 +43,6 @@ class HttpLLM(OfflineLLM):
             "Write one sentence of campaign learning from these notes. Mention no person, token or detail "
             "that fits only one customer.\n" + "\n".join(TOKEN.sub("a customer", n) for n in notes)
         )
-
-    def rewrite(self, lesson, subject):
-        return self._ask(f"Remove everything about {subject} from this text, add nothing:\n{lesson}")
 
 
 def from_env() -> OfflineLLM:

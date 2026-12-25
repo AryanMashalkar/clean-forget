@@ -1,0 +1,304 @@
+"""Regressions for an independent review: each of these failed, silently or loudly, before its fix."""
+
+import json
+import threading
+import time
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+
+import pytest
+from fastapi.testclient import TestClient
+
+from cleanforget.api import create_app
+from cleanforget.attacker import attack
+from cleanforget.demo import identifiers
+from cleanforget.gateway import LeakError
+
+HINDI = "प्रियंका चतुर्वेदी"
+
+
+def held(app, datapack):
+    return {r.id: r for r in app.meko.records(datapack)}
+
+
+def written(app, datapack, item):
+    return " ".join(held(app, datapack)[item].human)
+
+
+@pytest.fixture
+def dp(app):
+    return app.datapack("customer")
+
+
+def person(app, name, **more):
+    return app.vault.register([("name", name), *more.items()])
+
+
+def boom(*args, **kwargs):
+    raise RuntimeError("meko went away")
+
+
+# 1 -- Indic names are not shattered at their vowel signs
+def test_hindi_first_name_is_hidden_and_erased(app, dp):
+    sid = person(app, HINDI, phone="9812300001")
+    named = app.gateway.remember(dp, "research", "प्रियंका को मधुमेह है", (sid,))
+    bare = app.gateway.remember(dp, "research", "प्रियंका सुबह कॉल चाहती है")
+    for item in (named, bare):
+        assert "प्रियंका" not in written(app, dp, item)
+    report = app.eraser.erase(sid)
+    assert named not in held(app, dp)
+    # Written with no subject: the name is gone, and the report says it cannot be sure about the rest.
+    assert report["status"] == "needs_review" and bare in {r["id"] for r in report["needs_review"]}
+    assert not any("प्रियंका" in r.text for r in held(app, dp).values())
+
+
+# 2 -- a retry remembers what the first attempt found
+@pytest.mark.parametrize("case", ["history", "copy"])
+def test_retry_does_not_forget(app, dp, monkeypatch, case):
+    sid = person(app, "Vexmara Dolquin", phone="9812300004")
+    if case == "history":
+        app.meko.call(
+            "memory_add", datapack_id=dp, agent_id="rogue", conversation_id=app.gateway.thread(dp, "research"),
+            text="Vexmara Dolquin phone 9812300004",
+        )
+    else:
+        secret = "Wants the blue ledger delivered behind the old temple after sunset."
+        app.gateway.remember(dp, "research", secret, (sid,))
+        app.gateway.remember(dp, "copy", secret)
+    with monkeypatch.context() as patch:
+        patch.setattr("cleanforget.eraser.attack", boom)
+        with pytest.raises(RuntimeError):
+            app.eraser.erase(sid)
+    report = app.eraser.erase(sid)
+    assert report["status"] == ("incomplete" if case == "history" else "needs_review")
+    assert report["found"]
+    assert app.db.all("SELECT * FROM journal") == []
+
+
+# 3, 15 -- vague identifiers are refused: they would match everything
+@pytest.mark.parametrize(
+    "identifier",
+    [("phone", "N/A"), ("phone", "unknown"), ("phone", "12345"), ("name", "A"), ("name", "Q. R."),
+     ("email", "none"), ("address", "n/a"), ("id", "-"), ("name", "ab\x00cd")],
+)
+def test_useless_identifiers_are_refused(app, identifier):
+    with pytest.raises(ValueError):
+        app.vault.register([identifier])
+    assert app.gateway.redact("We have a price list") == ("We have a price list", set(), set())
+
+
+# 4 -- one word of a name does not delete other people's data
+def test_common_word_and_field_values_do_not_delete_others(app, dp):
+    gw = app.gateway
+    rose, sam = person(app, "Rose Dmello"), person(app, "Sam Learning")
+    kabir = person(app, "Kabir Sandhu")
+    theirs = gw.remember(dp, "research", "Kabir Sandhu wants rose scented gift boxes", (kabir,))
+    prices = gw.add_knowledge(dp, "research", "Price list: rose hamper 900 rupees.")
+    plain = gw.remember(dp, "copy", "Kabir Sandhu likes mornings", (kabir,))
+    report = app.eraser.erase(rose)
+    assert {theirs, prices, plain} <= set(held(app, dp))
+    assert report["status"] == "needs_review"
+    assert {theirs, prices} <= {r["id"] for r in report["needs_review"]}
+    report = app.eraser.erase(sam)  # "learning" is also a memory's state in Meko's export
+    assert {theirs, prices, plain} <= set(held(app, dp))
+    assert not [f for f in report["found"] if f["id"] in {theirs, prices, plain}]
+
+
+# 5 -- writing "cf_report" in a note buys no exemption
+def test_report_marker_does_not_exempt(app, dp):
+    sid = person(app, "Quillon Barvetti")
+    note = app.gateway.add_knowledge(dp, "research", 'Takes dialysis on Fridays. "cf_report"', (sid,))
+    assert app.eraser.erase(sid)["status"] == "complete"
+    assert note not in held(app, dp)
+
+
+# 6 -- only tokens the gateway could have issued are accepted
+def test_forged_tokens_are_refused(app, dp):
+    sid = person(app, "Zorvaki Mentulo")
+    for text in (f"[{sid}:zorv][{sid}:aki] has HIV", f"[{sid}:plimsolwick]", "[s_000000000000:name] x",
+                 f"[{sid}:phone] rings", f"[ {sid}:zorvaki"):
+        with pytest.raises(LeakError):
+            app.gateway.remember(dp, "research", text, (sid,))
+    assert app.gateway.redact(f"[{sid}:name] rings")[1] == {sid}
+
+
+# 7 -- a write that fails after Meko took it is not silently left behind
+def test_half_finished_write_is_reported(app, dp, monkeypatch):
+    sid = person(app, "Ulmar Fenwicke")
+    real = app.meko.upload_document
+
+    def slow(*args, **kwargs):
+        real(*args, **kwargs)
+        raise RuntimeError("indexing timed out")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(app.meko, "upload_document", slow)
+        with pytest.raises(RuntimeError):
+            app.gateway.add_knowledge(dp, "research", "Takes dialysis on Fridays.", (sid,))
+    report = app.eraser.erase(sid)
+    assert report["status"] == "needs_review"
+    assert any("not in lineage" in r["why"] and r["store"] == "knowledge" for r in report["needs_review"])
+
+
+# 8 -- a datapack that is gone does not brick erasure, and can be dropped properly
+def test_deleted_datapack(app, dp):
+    first, second = person(app, "Tobrin Kessavel"), person(app, "Marisol Quennet")
+    extra = app.gateway.create_datapack("brand")
+    app.meko.call("datapack_delete", datapack_id=extra, conversation_id="0" * 32)
+    report = app.eraser.erase(first)
+    assert report["status"] == "needs_review" and report["datapacks_missing"] == [extra]
+    app.gateway.remember(dp, "research", "Prefers tea.", (second,))
+    other = app.gateway.create_datapack("brand")
+    app.gateway.remember(other, "research", "Warm voice.")
+    api = create_app(app)
+    client = TestClient(api, headers={"Authorization": f"Bearer {api.state.token}"})
+    for datapack in (extra, other):
+        assert client.delete(f"/datapacks/{datapack}").status_code == 200
+    assert app.db.datapacks() == [dp]
+    assert app.eraser.erase(second)["status"] == "complete"
+
+
+# 9 -- a lesson that names them is not patched up sentence by sentence
+def test_health_sentence_does_not_survive_a_rewrite(app, dp):
+    names = ("Mirelle Vantor", "Arun Bedekar", "Farah Qureshi", "Lalit Menon")
+    sids = [person(app, n) for n in names]
+    notes = [app.gateway.remember(dp, "research", "Prefers morning offers.", (s,)) for s in sids]
+    text = "Mirelle Vantor opens messages early. She is recovering from breast cancer surgery. Short offers convert."
+    for subjects in ((sids[0],), ()):
+        app.gateway.remember(dp, "copy", text, subjects, tuple(notes), lesson=True)
+    report = app.eraser.erase(sids[0])
+    assert [x["action"] for x in report["lessons"]] == ["rewritten", "rewritten"]
+    assert not any("cancer" in r.text for r in held(app, dp).values() if r.store == "memory")
+
+
+# 9 -- and one the writer tagged as theirs is not kept word for word, even without their name
+def test_lesson_tagged_with_them_is_not_kept(app, dp):
+    sids = [person(app, n) for n in ("Mirelle Vantor", "Arun Bedekar", "Farah Qureshi", "Lalit Menon")]
+    notes = [app.gateway.remember(dp, "research", "Prefers morning offers.", (s,)) for s in sids]
+    lesson = app.gateway.remember(dp, "copy", "She is recovering from surgery.", (sids[0],), tuple(notes), lesson=True)
+    app.eraser.erase(sids[0])
+    assert lesson not in held(app, dp)
+
+
+# 10 -- concurrent registrations of one phone give one subject
+def test_concurrent_register(app):
+    def register(i):
+        try:
+            return app.vault.register([("name", f"Person{i} Xq"), ("phone", "9812300009")])
+        except ValueError:
+            return None
+
+    with ThreadPoolExecutor(8) as pool:
+        assert len([s for s in pool.map(register, range(8)) if s]) == 1
+
+
+# 11 -- the agent's name is stored by Meko, so only known ones pass
+def test_unknown_agent_is_refused(app, dp):
+    with pytest.raises(ValueError) as error:
+        app.gateway.remember(dp, "orsolin-pevrak", "likes tea")
+    assert "pevrak" not in str(error.value)
+    assert held(app, dp) == {}
+
+
+# 12 -- the attacker finds what is there, by searching alone
+def test_attacker_searches_detect_a_surviving_person(app, dp, people, monkeypatch):
+    target = people[0]
+    sid = app.vault.register(identifiers(target))
+    app.meko.call(
+        "memory_add", datapack_id=dp, agent_id="rogue", conversation_id=app.gateway.thread(dp, "research"),
+        text=f"{target['name']} phone {target['phone']}",
+    )
+    monkeypatch.setattr(app.meko, "records", lambda datapack: [])
+    monkeypatch.setattr(app.meko, "export", lambda datapack: {})
+    result = attack(app.meko, [dp], identifiers(target), sid)
+    assert any(h["where"].endswith("_search") for h in result["recovered"])
+
+
+# 12 -- an erasure holds everyone else's writes until it is done
+def test_writes_wait_for_an_erasure(app, dp, people, monkeypatch):
+    sid = app.vault.register(identifiers(people[0]))
+    app.gateway.remember(dp, "research", "Prefers tea.", (sid,))
+    deleting, release, wrote = threading.Event(), threading.Event(), threading.Event()
+    real = app.meko.delete
+
+    def slow(*args):
+        deleting.set()
+        assert release.wait(30)
+        return real(*args)
+
+    monkeypatch.setattr(app.meko, "delete", slow)
+    eraser = threading.Thread(target=app.eraser.erase, args=(sid,))
+    writer = threading.Thread(target=lambda: (app.gateway.remember(dp, "research", "Brand note."), wrote.set()))
+    eraser.start()
+    assert deleting.wait(30)
+    writer.start()
+    try:
+        assert not wrote.wait(2), "a write landed in the middle of an erasure"
+    finally:
+        release.set()
+        eraser.join()
+        writer.join()
+    assert wrote.is_set()
+
+
+# 12 -- what was derived from what was derived from them goes too
+def test_lineage_is_followed_through_generations(app, dp, people):
+    sid = app.vault.register(identifiers(people[0]))
+    first = app.gateway.remember(dp, "research", "Likes early calls.", (sid,))
+    second = app.gateway.remember(dp, "segmentation", "Segment: early risers.", parents=(first,))
+    third = app.gateway.remember(dp, "copy", "Offer before nine.", parents=(second,))
+    fourth = app.gateway.converse(dp, "copy", [{"input": "Send it", "output": "Done"}], parents=(third,))
+    report = app.eraser.erase(sid)
+    assert {first, second, third, fourth} <= {f["id"] for f in report["found"]}
+    assert not {first, second, third, fourth} & set(held(app, dp))
+
+
+# 12 -- the dead row versions holding the wrapped key are vacuumed
+def test_shred_vacuums_the_key_table(app, world):
+    def vacuums():
+        return app.db.one("SELECT vacuum_count AS n FROM pg_stat_all_tables WHERE relid = 'subjects'::regclass")["n"]
+
+    assert vacuums() == 0
+    app.vault.shred(world.sid)
+    for _ in range(50):
+        if vacuums():
+            break
+        time.sleep(0.1)
+    assert vacuums() == 1
+
+
+# 14 -- the report copy in Meko is put back by a retry
+def test_report_artifact_is_not_lost(app, dp, monkeypatch):
+    sid = person(app, "Ulmar Fenwicke")
+    real = app.meko.call
+
+    def no_artifacts(tool, **kwargs):
+        if tool == "artifact_put":
+            boom()
+        return real(tool, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(app.meko, "call", no_artifacts)
+        with pytest.raises(RuntimeError):
+            app.eraser.erase(sid)
+    for _ in range(2):
+        report = app.eraser.erase(sid)
+    copies = [r for r in held(app, dp).values() if r.store == "artifact"]
+    assert len(copies) == 1 and json.loads(copies[0].human[-1])["report_id"] == report["report_id"]
+    # A later erasure knows its predecessor's report for what it is.
+    assert app.eraser.erase(person(app, "Marisol Quennet"))["status"] == "complete"
+
+
+# 15 -- bad input is a client error, not a crash
+def test_bad_input_is_400(app):
+    api = create_app(app)
+    client = TestClient(api, raise_server_exceptions=False, headers={"Authorization": f"Bearer {api.state.token}"})
+    for response in (
+        client.get("/erasures/%00"),
+        client.post("/memories", json={"text": "a\u0000b"}),
+        client.post("/memories", json={"text": "ab", "parents": ["\u0000"]}),
+        client.post("/subjects", json={"name": "a"}),
+        client.post("/memories", content=b'{"text":"a\\ud800b"}', headers={"content-type": "application/json"}),
+        client.delete(f"/datapacks/{uuid.uuid4()}"),
+    ):
+        assert 400 <= response.status_code < 500, (response.request.url, response.status_code)

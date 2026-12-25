@@ -46,3 +46,16 @@ CREATE TABLE IF NOT EXISTS reports (
   prev_hash  text NOT NULL,
   hash       text NOT NULL
 );
+-- item_subjects holds what an item itself is about; what it inherits is found by walking item_parents.
+-- A bare word of someone's name was written: not proof it is about them, so it is reviewed, not deleted.
+CREATE TABLE IF NOT EXISTS weak_mentions (
+  datapack_id text NOT NULL,
+  meko_id     text NOT NULL,
+  subject_id  text NOT NULL REFERENCES subjects(id),
+  PRIMARY KEY (datapack_id, meko_id, subject_id)
+);
+-- What an unfinished erasure has found, saved before anything is deleted. Holds no personal data.
+CREATE TABLE IF NOT EXISTS journal (
+  subject_id text PRIMARY KEY REFERENCES subjects(id),
+  state      jsonb NOT NULL
+);

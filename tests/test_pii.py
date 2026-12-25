@@ -18,8 +18,6 @@ def sid(app):
         f"{NAME} called",
         "RAVIKANT   moharil called",
         "Ravikant-Moharil's order",
-        "Ravikant called",
-        "moharil called",
         "Ravi\u200bkant Moharil called",
         "R\u0430vikant Moh\u0430ril called",  # Cyrillic a
         "reach him on +91 98230-12345",
@@ -28,7 +26,7 @@ def sid(app):
     ],
 )
 def test_variants_become_tokens(app, sid, text):
-    safe, found = app.gateway.redact(text)
+    safe, found, _ = app.gateway.redact(text)
     assert found == {sid}
     assert "ravikant" not in safe.lower() and "moharil" not in safe.lower() and "12345" not in safe
 
@@ -57,23 +55,31 @@ def test_suspicious_text_is_refused_without_quoting_it(app, sid, text):
 
 def test_plain_text_and_dates_pass(app, sid):
     text = "Festival offer on 2026-12-25 for 1,00,000 rupees."
-    assert app.gateway.redact(text) == (text, set())
+    assert app.gateway.redact(text) == (text, set(), set())
 
 
-def test_shared_first_name_needs_a_subject(app, sid):
+@pytest.mark.parametrize("text", ["Ravikant called", "moharil called"])
+def test_one_name_word_is_hidden_but_not_attributed(app, sid, text):
+    assert app.gateway.redact(text) == ("[name] called", set(), {sid})
+    safe, found, weak = app.gateway.redact(text, (sid,))
+    assert found == {sid} and not weak and safe == f"[{sid}:name] called"
+
+
+def test_shared_first_name(app, sid):
     other = app.vault.register([("name", "Ravikant Bhide")])
-    with pytest.raises(LeakError):
-        app.gateway.redact("Ravikant called")
+    assert app.gateway.redact("Ravikant called")[2] == {sid, other}
     assert app.gateway.redact("Ravikant called", (other,))[1] == {other}
+    with pytest.raises(LeakError):
+        app.gateway.redact("Ravikant called", (sid, other))
 
 
 def test_keys_are_destroyed_and_erased_values_are_suppressed(app, sid):
-    safe, _ = app.gateway.redact(f"Call {NAME}")
+    safe = app.gateway.redact(f"Call {NAME}")[0]
     assert app.gateway.reveal(safe) == f"Call {NAME}"
     app.vault.shred(sid)
     assert app.gateway.reveal(safe) == "Call [erased]"
     assert app.db.all("SELECT * FROM identifiers") == []
-    again, found = app.gateway.redact(f"{NAME}, {PHONE}, {EMAIL}, also Ravikant")
+    again, found, _ = app.gateway.redact(f"{NAME}, {PHONE}, {EMAIL}, also Ravikant")
     assert found == set()
     assert again.count("[erased]") == 4 and "Ravikant" not in again
 

@@ -15,14 +15,40 @@ class MekoError(RuntimeError):
     """A failed Meko call. The message carries the error code only, never the arguments."""
 
 
+class MekoGone(MekoError):
+    """Meko says the thing does not exist."""
+
+
+# Fields Meko fills in itself. A customer called "Sam Learning" must not match a memory's state.
+_STRUCTURAL = frozenset(
+    "id hash state agent_id actor_id conversation_id message_id document_id user_id run_id session_id app_id "
+    "role source source_type connector_id promoted_by promoted_at sha256 content_type status path type event "
+    "memory_id created_at updated_at uploaded_at completed_at expiration_date embedding score raw_similarity_score "
+    "distance match_type rerank_score".split()
+)
+
+
+def human_strings(value) -> list[str]:
+    """Every string a person or agent may have written, in a record or a search reply."""
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, dict):
+        return [s for k, v in value.items() if k not in _STRUCTURAL for s in human_strings(v)]
+    if isinstance(value, list):
+        return [s for v in value for s in human_strings(v)]
+    return []
+
+
 @dataclass
 class Record:
     """One stored thing, as found in a datapack export."""
 
     store: str  # memory | promoted | conversation | knowledge | artifact
     id: str
-    text: str
+    text: str  # everything Meko holds about it
+    human: list[str]  # only what was written by a person or agent
     agent_id: str = ""
+    sha256: str = ""
 
 
 class Meko:
@@ -66,6 +92,8 @@ class Meko:
         response = self.http.request(method, "/api/v1" + path, **kwargs)
         if response.status_code == 404 and missing_ok:
             return response
+        if response.status_code == 404:
+            raise MekoGone(f"{method} {path.split('?')[0]}: HTTP 404")
         if response.is_error:
             raise MekoError(f"{method} {path.split('?')[0]}: HTTP {response.status_code}")
         return response
@@ -106,25 +134,32 @@ class Meko:
             return [json.loads(line) for line in files.get(name, b"").decode().splitlines() if line]
 
         out: list[Record] = []
+
+        def add(store, record_id, row, body="", sha256=""):
+            raw = json.dumps(row, ensure_ascii=False) + ("\n" + body if body else "")
+            # Ciphertext holds no wording, and its letters must not be matched as words.
+            human = [] if body.startswith("CFENC1:") else human_strings(row) + ([body] if body else [])
+            out.append(Record(store, record_id, raw, human, row.get("agent_id") or "", sha256))
+
         for store, name in (("memory", "memories.jsonl"), ("promoted", "collective_memories.jsonl")):
             for row in rows(name):
                 row.pop("embedding", None)
-                out.append(Record(store, row["id"], json.dumps(row, ensure_ascii=False), row.get("agent_id", "")))
+                add(store, row["id"], row)
         for row in rows("conversations.jsonl"):
-            out.append(
-                Record("conversation", row["id"], json.dumps(row, ensure_ascii=False), row.get("agent_id", ""))
-            )
+            for turn in row.get("turns") or []:
+                for chunk in turn.get("chunks") or []:
+                    chunk.pop("embedding", None)
+            add("conversation", row["id"], row)
         for row in rows("knowledge.jsonl"):
             doc_id = row.get("document_id") or row.get("id")
             if not doc_id:
                 continue
             for chunk in row.get("chunks", []):
                 chunk.pop("embedding", None)
-            body = files.get(row.get("path", ""), b"").decode(errors="replace")
-            out.append(Record("knowledge", doc_id, json.dumps(row, ensure_ascii=False) + "\n" + body))
+            add("knowledge", doc_id, row, files.get(row.get("path", ""), b"").decode(errors="replace"))
         for row in rows("artifacts.jsonl"):
             body = files.get(row["path"], b"").decode(errors="replace")
-            out.append(Record("artifact", row["id"], row["filename"] + "\n" + body))
+            add("artifact", row["id"], row, body, row.get("sha256", ""))
         return out
 
     def get_artifact(self, datapack: str, conversation: str, content_hash: str) -> bytes:

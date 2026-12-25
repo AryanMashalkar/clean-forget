@@ -11,7 +11,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from . import pii
 from .db import DB
 
-KINDS = ("name", "phone", "email", "address", "id")
+_REGISTER_LOCK = 0x636C6563
 
 
 class Shredded(Exception):
@@ -54,14 +54,27 @@ class Vault:
         canonical = pii.phone_digits(value) if kind == "phone" else pii.compact(value)
         return hmac.new(self._mac_key, canonical.encode(), hashlib.sha256).digest()
 
+    def fingerprint(self, words: tuple[str, ...]) -> str:
+        """Keyed hash of a run of words, so the erasure journal holds no wording."""
+        return hmac.new(self._mac_key, " ".join(words).encode(), hashlib.sha256).hexdigest()
+
     def _suppressed(self) -> set[bytes]:
         return {bytes(r["mac"]) for r in self.db.all("SELECT mac FROM suppression")}
 
     # -- subjects ------------------------------------------------------------------------------
 
     def register(self, identifiers: list[tuple[str, str]]) -> str:
-        if not identifiers or any(k not in KINDS or not pii.compact(v) for k, v in identifiers):
-            raise ValueError("identifiers need a known kind and a non-empty value")
+        if not identifiers or any(k not in pii.KINDS or not pii.valid(k, v) for k, v in identifiers):
+            raise ValueError(
+                "identifiers need a known kind and a usable value: a name with a word of two letters, "
+                "a phone of 8+ digits, a real email, an address of 6+ or an id of 4+ characters"
+            )
+        # One registration at a time, so that the duplicate check and the insert cannot interleave.
+        with self.db.lock(), self.db.connect() as guard:
+            guard.execute("SELECT pg_advisory_xact_lock(%s)", (_REGISTER_LOCK,))
+            return self._register(identifiers)
+
+    def _register(self, identifiers) -> str:
         banned = self._suppressed()
         unique = [(k, v) for k, v in identifiers if k in ("phone", "email", "id")]
         if any(self._mac(k, v) in banned for k, v in unique):
@@ -112,7 +125,7 @@ class Vault:
         """Destroy the key and identifiers. then(conn) runs in the same transaction."""
         identifiers = [(k, v) for _, k, v in self.live(subject)]
         macs = [self._mac(k, v) for k, v in identifiers]
-        macs += [self._mac("name", p) for k, v in identifiers if k == "name" for p in pii.words(v) if len(p) >= 3]
+        macs += [self._mac("name", p) for k, v in identifiers if k == "name" for p in pii.name_parts(v)]
         with self.db.connect() as conn:
             for mac in macs if self.suppression else []:
                 conn.execute("INSERT INTO suppression VALUES (%s) ON CONFLICT DO NOTHING", (mac,))
@@ -141,7 +154,7 @@ class Vault:
         for m in pii._LONG_NUMBER.finditer(text):
             if self._mac("phone", m.group()) in banned:
                 spans.append(m.span())
-        tokens = list(pii.re.finditer(r"[^\W_]+", text))
+        tokens = list(pii.re.finditer(f"{pii.WORD}+", text))
         for size in range(12, 0, -1):
             for i in range(len(tokens) - size + 1):
                 start, end = tokens[i].start(), tokens[i + size - 1].end()

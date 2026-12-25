@@ -204,8 +204,8 @@ def _run(app, clean, naive, people, erase, seed, folder) -> str:
     outcomes = []
     for label, text in detector_cases(target):
         try:
-            _, hit = app.gateway.redact(text)
-            outcomes.append((label, "tokenised" if hit else "MISSED"))
+            _, hit, maybe = app.gateway.redact(text)
+            outcomes.append((label, "tokenised" if hit else "hidden, flagged" if maybe else "MISSED"))
         except LeakError:
             outcomes.append((label, "refused"))
 

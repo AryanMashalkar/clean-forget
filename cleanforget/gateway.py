@@ -11,10 +11,11 @@ from pathlib import Path
 
 from . import pii
 from .db import DB
-from .meko import Meko
+from .meko import Meko, MekoError, MekoGone
 from .vault import Vault
 
 ARTIFACT_MAGIC = "CFENC1:"
+AGENTS = ("research", "segmentation", "copy", "eraser", "attacker")
 _LETTERS = str.maketrans("0123456789", "ghijklmnop")
 
 
@@ -28,9 +29,12 @@ class NotActive(ValueError):
 
 def _locked(method):
     @functools.wraps(method)
-    def wrapper(self, *args, **kwargs):
+    def wrapper(self, datapack, agent, *args, **kwargs):
+        # Meko stores the agent's name as it is given, so only known ones are let through.
+        if agent not in AGENTS:
+            raise ValueError("unknown agent: use one of " + ", ".join(AGENTS))
         with self.db.lock():
-            return method(self, *args, **kwargs)
+            return method(self, datapack, agent, *args, **kwargs)
 
     return wrapper
 
@@ -47,13 +51,48 @@ class Gateway:
 
     # -- redaction ------------------------------------------------------------------------------
 
-    def redact(self, text: str, scope: tuple[str, ...] = (), live=None) -> tuple[str, set[str]]:
-        """Return (safe text, subjects it is about). scope names the subjects being discussed."""
+    def delete_datapack(self, datapack: str) -> None:
+        """Delete a whole datapack and its lineage: the remedy for what cannot be deleted one by one."""
+        with self.db.lock(exclusive=True):
+            if datapack not in self.db.datapacks():
+                raise ValueError("unknown datapack")
+            try:
+                self.meko.call("datapack_delete", datapack_id=datapack, conversation_id=uuid.uuid4().hex)
+            except MekoError:
+                pass  # perhaps already gone: the export below decides
+            try:
+                self.meko.export(datapack)
+            except MekoGone:
+                pass
+            else:
+                raise MekoError("datapack_delete: the datapack is still there")
+            with self.db.connect() as conn:
+                for table in ("weak_mentions", "item_parents", "item_subjects", "items"):
+                    conn.execute(f"DELETE FROM {table} WHERE datapack_id = %s", (datapack,))
+                conn.execute("DELETE FROM datapacks WHERE id = %s", (datapack,))
+            self._threads = {k: v for k, v in self._threads.items() if k[0] != datapack}
+
+    # -- redaction ------------------------------------------------------------------------------
+
+    def redact(self, text: str, scope: tuple[str, ...] = (), live=None) -> tuple[str, set[str], set[str]]:
+        """Return (safe text, subjects it is about, subjects it only may be about).
+
+        scope names the subjects being discussed. A single word of the name of someone outside it is
+        hidden as "[name]" and only noted: it may be another person, or an ordinary word.
+        """
         live = self.vault.live() if live is None else live
         text = pii.normalize(text)
+        if "\x00" in text:
+            raise ValueError("text holds a NUL character")
+        issued = {(s, k) for s, k, _ in live}
+        rest = pii.TOKEN.sub(lambda m: " " if (m[1], m[0][1:-1].split(":")[1]) in issued else m[0], text)
+        if pii.TOKEN_LIKE.search(rest):
+            raise LeakError("refused: holds something shaped like a token that was never issued")
         order = {"email": 0, "phone": 1, "address": 2, "id": 3, "name": 4}
         # Subjects in scope win when two people share a value; longer values go first.
         for subject, kind, value in sorted(live, key=lambda r: (order[r[1]], -len(r[2]), r[0] not in scope)):
+            if kind == "name" and len(pii.words(value)) < 2:
+                continue  # one word only: treated as a part below
             owners = {s for s, k, v in live if k == kind and pii.compact(v) == pii.compact(value)}
             replaced, count = pii.replace(pii.matcher(kind, value), f"[{subject}:{kind}]", text)
             if count and len(owners) > 1 and subject not in scope:
@@ -64,20 +103,24 @@ class Gateway:
         parts: dict[str, set[str]] = {}
         for subject, kind, value in live:
             if kind == "name":
-                for part in pii.words(value):
-                    if len(part) >= 3:
-                        parts.setdefault(part.casefold(), set()).add(subject)
-        for part, owners in parts.items():
-            candidates = owners & set(scope) or owners
-            replaced, count = pii.replace(pii.matcher("part", part), f"[{min(candidates)}:name]", text)
-            if count and len(candidates) != 1:
-                raise LeakError("ambiguous name: name the subject")
+                for part in pii.name_parts(value):
+                    parts.setdefault(part.casefold(), set()).add(subject)
+        weak: set[str] = set()
+        for part, owners in sorted(parts.items(), key=lambda p: -len(p[0])):
+            named = owners & set(scope)
+            replaced, count = pii.replace(
+                pii.matcher("part", part), f"[{min(named)}:name]" if named else "[name]", text
+            )
+            if count and len(named) > 1:
+                raise LeakError("ambiguous name: name one subject")
+            if count and not named:
+                weak |= owners
             text = replaced
         text = self.vault.suppress_text(text)
         reasons = pii.leak_reasons(text, [(k, v) for _, k, v in live])
         if reasons:
             raise LeakError("refused, still looks personal: " + ", ".join(reasons))
-        return text, {m.group(1) for m in pii.TOKEN.finditer(text)}
+        return text, {m.group(1) for m in pii.TOKEN.finditer(text)}, weak
 
     def reveal(self, text: str) -> str:
         """Put real values back for sending to the customer. Erased subjects stay erased."""
@@ -99,15 +142,25 @@ class Gateway:
         if len(rows) != len(set(parents)):
             raise ValueError("unknown or deleted parent item")
 
-    def _prepare(self, datapack, texts, subjects, parents=()) -> tuple[list[str], set[str]]:
+    def _prepare(self, datapack, texts, subjects, parents=()) -> tuple[list[str], dict]:
+        """Redact texts. Also returns what to record: direct subjects, parents and weak mentions."""
         self._require_parents(datapack, parents)
-        live, found, safe = self.vault.live(), set(subjects), []
+        live, found, weak, safe = self.vault.live(), set(subjects), set(), []
         for text in texts:
-            clean, mentioned = self.redact(text, tuple(subjects), live)
+            clean, mentioned, maybe = self.redact(text, tuple(subjects), live)
             safe.append(clean)
             found |= mentioned
-        self._require_active(found)
-        return safe, found
+            weak |= maybe
+        self._require_active(found | self._inherited(datapack, parents))
+        return safe, {"subjects": found, "parents": parents, "weak": weak - found}
+
+    def _inherited(self, datapack, parents) -> set[str]:
+        """Subjects a child of these parents would carry. Finished erasures no longer pass down."""
+        rows = self.db.all(
+            "SELECT id FROM subjects WHERE id = ANY(%s) AND status <> 'erased'",
+            (list(self.db.inherited(datapack, parents)),),
+        )
+        return {r["id"] for r in rows}
 
     def thread(self, datapack: str, agent: str) -> str:
         """The agent's working conversation: Meko's tools all need a conversation id."""
@@ -115,6 +168,7 @@ class Gateway:
             reply = self.meko.call(
                 "conversation_create", datapack_id=datapack, agent_id=agent, title=f"{agent} working notes"
             )
+            self.db.add_item(datapack, reply["id"], "conversation", agent)
             self._threads[datapack, agent] = reply["id"]
         return self._threads[datapack, agent]
 
@@ -122,14 +176,14 @@ class Gateway:
 
     @_locked
     def remember(self, datapack, agent, text, subjects=(), parents=(), lesson=False) -> str:
-        (safe,), found = self._prepare(datapack, [text], subjects, parents)
+        (safe,), about = self._prepare(datapack, [text], subjects, parents)
         reply = self.meko.call(
             "memory_add", datapack_id=datapack, agent_id=agent,
             conversation_id=self.thread(datapack, agent), text=safe,
         )
-        meko_id = reply["results"][0]["id"]
-        self.db.add_item(datapack, meko_id, "memory", agent, found, parents, lesson)
-        return meko_id
+        for result in reply["results"]:
+            self.db.add_item(datapack, result["id"], "memory", agent, lesson=lesson, **about)
+        return reply["results"][0]["id"]
 
     @_locked
     def promote(self, datapack, agent, meko_id) -> str:
@@ -149,11 +203,11 @@ class Gateway:
         texts = [title]
         for t in turns:
             texts += [t["input"], t["output"], t.get("reasoning", ""), *t.get("plan", [])]
-        safe, found = self._prepare(datapack, texts, subjects, parents)
+        safe, about = self._prepare(datapack, texts, subjects, parents)
         it = iter(safe)
         conversation = self.meko.call("conversation_create", datapack_id=datapack, agent_id=agent, title=next(it))["id"]
         # Recorded first, so that a failure part-way still leaves it in the lineage.
-        self.db.add_item(datapack, conversation, "conversation", agent, found, parents)
+        self.db.add_item(datapack, conversation, "conversation", agent, **about)
         for turn in turns:
             args = {"input": next(it), "output": next(it)}
             reasoning, plan = next(it), [next(it) for _ in turn.get("plan", [])]
@@ -169,25 +223,21 @@ class Gateway:
 
     @_locked
     def add_knowledge(self, datapack, agent, text, subjects=(), parents=()) -> str:
-        (safe,), found = self._prepare(datapack, [text], subjects, parents)
+        (safe,), about = self._prepare(datapack, [text], subjects, parents)
         with tempfile.TemporaryDirectory() as folder:
             # Letters only: Meko puts the file name in the text, and digits would look like a phone number.
             path = Path(folder) / f"note-{uuid.uuid4().hex.translate(_LETTERS)}.md"
             path.write_text(f"{safe}\n\nref {path.stem}\n")  # the ref stops Meko de-duplicating files
             document = self.meko.upload_document(datapack, self.thread(datapack, agent), path)
-        self.db.add_item(datapack, document, "knowledge", agent, found, parents)
+        self.db.add_item(datapack, document, "knowledge", agent, **about)
         return document
 
     @_locked
     def add_artifact(self, datapack, agent, text, subjects=(), parents=()) -> str:
         """Meko cannot delete artifacts, so one about people is stored encrypted under their keys."""
-        (safe,), found = self._prepare(datapack, [text], subjects, parents)
-        rows = self.db.all(
-            "SELECT DISTINCT subject_id FROM item_subjects WHERE datapack_id = %s AND meko_id = ANY(%s)",
-            (datapack, list(parents)),
-        )
-        found |= {r["subject_id"] for r in rows}
-        self._require_active(found)
+        (safe,), about = self._prepare(datapack, [text], subjects, parents)
+        # Linked directly to everyone it is encrypted for, which is what read_artifact looks up.
+        found = about["subjects"] = about["subjects"] | self._inherited(datapack, parents)
         data = safe.encode()
         if found:
             # Who it is about stays in Postgres, so Meko holds no pseudonym in the clear.
@@ -198,7 +248,7 @@ class Gateway:
             content_base64=base64.b64encode(data).decode(),
         )
         self.db.add_item(
-            datapack, reply["artifact_id"], "artifact", agent, found, parents, content_hash=reply["content_hash"]
+            datapack, reply["artifact_id"], "artifact", agent, content_hash=reply["content_hash"], **about
         )
         return reply["artifact_id"]
 
@@ -220,7 +270,7 @@ class Gateway:
     @_locked
     def search(self, datapack, agent, query, subjects=()) -> list[dict]:
         """context_search with a redacted query. Each hit carries the lineage id it came from."""
-        safe, _ = self.redact(query, tuple(subjects))
+        safe = self.redact(query, tuple(subjects))[0]
         reply = self.meko.call(
             "context_search", datapack_id=datapack, agent_id=agent,
             conversation_id=self.thread(datapack, agent), query=safe,

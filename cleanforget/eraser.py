@@ -12,7 +12,7 @@ import httpx
 from . import pii
 from .attacker import attack, record_shingles
 from .gateway import Gateway, LeakError, NotActive
-from .meko import Record
+from .meko import MekoGone, Record
 
 GENESIS = "0" * 64
 LIMITATIONS = [
@@ -20,8 +20,21 @@ LIMITATIONS = [
     "LLM provider logs are not covered; this report does not claim their deletion.",
     "Keyed hashes of the erased identifiers are kept (unless CF_SUPPRESSION=off) to stop re-ingestion. "
     "This is pseudonymous data: whoever holds the hashes and their key can test or brute-force phone numbers.",
-    "Personal facts written without any registered identifier and without lineage cannot be detected.",
+    "'complete' means: nothing linked by lineage or token, or matching a registered identifier or name "
+    "word, was found. Personal facts written with none of these (a paraphrase, a nickname, a misspelt "
+    "name) cannot be detected.",
 ]
+
+
+def _sha(body: str) -> str:
+    return hashlib.sha256(body.encode()).hexdigest()
+
+
+def _strength(record: Record, identifiers) -> str | None:
+    found = {pii.strength(s, identifiers) for s in record.human}
+    if "strong" in found or pii.strength(record.agent_id, identifiers) == "strong":
+        return "strong"
+    return "weak" if "weak" in found else None
 
 
 class Eraser:
@@ -30,170 +43,245 @@ class Eraser:
         self.db, self.vault, self.meko = gateway.db, gateway.vault, gateway.meko
 
     def erase(self, subject: str) -> dict:
-        """Erase one subject. Safe to call again: a finished erasure returns its report."""
+        """Erase one subject. Safe to call again: it resumes, or returns the finished report."""
         with self.db.lock(exclusive=True):
             row = self.db.one("SELECT status FROM subjects WHERE id = %s", (subject,))
             if not row:
                 raise NotActive("unknown subject")
             if row["status"] == "erased":
+                self._file_report(subject)  # in case Meko failed after the key was destroyed
                 return self.report(subject)
             return self._erase(subject)
+
+    # -- the journal: what was found survives a failure, so a retry cannot forget it --------------
+
+    def _load(self, subject: str) -> dict:
+        row = self.db.one("SELECT state FROM journal WHERE subject_id = %s", (subject,))
+        return row["state"] if row else {
+            "report_id": str(uuid.uuid4()), "found": {}, "history": [], "prints": [], "lessons": {}, "queries": 0,
+        }
+
+    def _save(self, subject: str, state: dict) -> None:
+        self.db.run(
+            "INSERT INTO journal VALUES (%s, %s) ON CONFLICT (subject_id) DO UPDATE SET state = EXCLUDED.state",
+            (subject, json.dumps(state)),
+        )
+
+    # -- erasure ----------------------------------------------------------------------------------
 
     def _erase(self, subject: str) -> dict:
         started = time.monotonic()
         # From here on the gateway refuses new writes about them. A failure leaves 'erasing': retry.
         self.db.run("UPDATE subjects SET status = 'erasing' WHERE id = %s", (subject,))
         identifiers = [(k, v) for _, k, v in self.vault.live(subject)]
+        own = {_sha(r["body"]) for r in self.db.all("SELECT body FROM reports")}
+        state = self._load(subject)
+        records, missing = {}, []
+        for datapack in self.db.datapacks():
+            try:
+                records[datapack] = self.meko.records(datapack)
+            except MekoGone:
+                missing.append(datapack)
+        self._discover(subject, identifiers, records, own, state)
+        self._save(subject, state)  # before anything is deleted
+        for datapack in records:
+            self._delete(datapack, subject, identifiers, records[datapack], state)
+            self._forget_queries(datapack, subject, identifiers, state)
+            self._save(subject, state)
+
+        not_deletable, review = [], []
+        for datapack in records:
+            left, maybe = self._check(datapack, subject, identifiers, own, state)
+            not_deletable += left
+            review += maybe
+        result = attack(
+            self.meko, list(records), identifiers, subject, frozenset(state["prints"]), self.vault.fingerprint, own
+        )
+        for entry in state["found"].values():
+            if entry["store"] == "artifact":
+                harmless = entry["action"] == "shredded (encrypted)"
+                not_deletable.append(
+                    {"datapack": entry["datapack"], "id": entry["id"],
+                     "what": "artifact: this Meko build has no artifact_delete",
+                     "remedy": "none needed, ciphertext" if harmless else "DELETE /datapacks/{datapack}",
+                     "harmless": harmless}
+                )
+        not_deletable += state["history"]
+        # An artifact that cannot be deleted is fine only if it is ciphertext under the destroyed key.
+        if result["recovered"] or any(not n["harmless"] for n in not_deletable):
+            status = "incomplete"
+        elif result["suspected_copies"] or result["weak"] or review or missing:
+            status = "needs_review"
+        else:
+            status = "complete"
         report = {
             "cf_report": 1,
-            "report_id": str(uuid.uuid4()),
+            "report_id": state["report_id"],
             "subject": subject,
             "erased_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            "found": [],
-            "lessons": [],
-            "not_deletable": [],
-            "context_gap_queries_deleted": 0,
+            "status": status,
+            "found": list(state["found"].values()),
+            "lessons": list(state["lessons"].values()),
+            "not_deletable": not_deletable,
+            "needs_review": review,
+            "datapacks_missing": missing,  # not verified: Meko no longer has them
+            "context_gap_queries_deleted": state["queries"],
+            "attack": result,
+            "duration_seconds": round(time.monotonic() - started, 3),
+            "limitations": LIMITATIONS,
+            "key": "destroyed: tokens and encrypted artifacts for this subject can no longer be resolved",
         }
-        fingerprints: set = set()
-        boilerplate: set = set()
-        datapacks = self.db.datapacks()
-        for datapack in datapacks:
-            fingerprints |= self._erase_datapack(datapack, subject, identifiers, report, boilerplate)
-        fingerprints -= boilerplate
-        # Attack while the identifiers are still to hand: if anything here fails, a retry has them.
-        result = attack(self.meko, datapacks, identifiers, subject, frozenset(fingerprints))
-        # An artifact that cannot be deleted is fine only if it is ciphertext under the destroyed key.
-        unsafe = [n for n in report["not_deletable"] if not n["harmless"]]
-        report["attack"] = result
-        report["status"] = (
-            "incomplete" if result["recovered"] or unsafe else "needs_review" if result["suspected_copies"] else "complete"
-        )
-        report["duration_seconds"] = round(time.monotonic() - started, 3)
-        report["limitations"] = LIMITATIONS
-        report["key"] = "destroyed: tokens and encrypted artifacts for this subject can no longer be resolved"
         return self._seal(subject, report)
 
-    def _erase_datapack(self, datapack, subject, identifiers, report, boilerplate) -> set:
-        records = self.meko.records(datapack)
-        lineage = self.db.descendants_of(datapack, subject)
-        targets: list[tuple[Record, list[str]]] = []
-        for record in records:
-            methods = [
-                name
-                for name, hit in (
-                    ("lineage", record.id in lineage),
-                    ("token", subject in record.text),
-                    ("identifier", pii.mentions(record.text, identifiers)),
+    def _lessons(self, datapack: str) -> set[str]:
+        rows = self.db.all("SELECT meko_id FROM items WHERE datapack_id = %s AND is_lesson", (datapack,))
+        return {r["meko_id"] for r in rows}
+
+    def _discover(self, subject, identifiers, records, own, state) -> None:
+        """Note every record to remove, and keyed hashes of its wording."""
+        prints, boilerplate = set(state["prints"]), set()
+        everyone_else = [r["id"] for r in self.db.all("SELECT id FROM subjects WHERE id <> %s", (subject,))]
+        for datapack, found in records.items():
+            lineage = self.db.descendants_of(datapack, subject)
+            theirs = self.db.descendants_of(datapack, *everyone_else)
+            lessons = self._lessons(datapack)
+            for record in found:
+                if record.sha256 in own:
+                    continue
+                methods = [
+                    name
+                    for name, hit in (
+                        ("lineage", record.id in lineage),
+                        ("token", subject in record.text),
+                        ("identifier", _strength(record, identifiers) == "strong"),
+                    )
+                    if hit
+                ]
+                hashes = {self.vault.fingerprint(s) for s in record_shingles(record)}
+                if not methods:
+                    # Wording that other customers' own records also use is boilerplate, not a copy.
+                    if record.id in theirs:
+                        boilerplate |= hashes
+                    continue
+                state["found"].setdefault(
+                    f"{datapack}/{record.store}/{record.id}",
+                    {"datapack": datapack, "store": record.store, "id": record.id, "found_by": methods},
                 )
-                if hit
-            ]
-            # Our own reports name the pseudonym on purpose.
-            if methods and '"cf_report"' not in record.text:
-                targets.append((record, methods))
-        lessons = {
-            r["meko_id"]
-            for r in self.db.all("SELECT meko_id FROM items WHERE datapack_id = %s AND is_lesson", (datapack,))
-        }
-        fingerprints: set = set()
-        for record, _ in targets:
-            if record.id not in lessons:
-                fingerprints |= record_shingles(record.text)
-        # Wording that other customers' own records also use is boilerplate, not a copy of this one.
-        theirs = {
-            r["meko_id"]
-            for r in self.db.all(
-                "SELECT meko_id FROM item_subjects WHERE datapack_id = %s AND subject_id <> %s", (datapack, subject)
-            )
-        }
-        aimed = {record.id for record, _ in targets}
-        for record in records:
-            if record.id in theirs and record.id not in aimed:
-                boilerplate |= record_shingles(record.text)
-                fingerprints -= record_shingles(record.text)
-        for record, methods in targets:
-            entry = {"datapack": datapack, "store": record.store, "id": record.id, "found_by": methods}
-            report["found"].append(entry)
-            if record.id in lessons and self._keep_lesson(datapack, subject, record, methods, identifiers, fingerprints, report):
-                entry["action"] = "kept (lesson)"
-                continue
-            if self.meko.delete(datapack, record, self.gw.thread(datapack, "eraser")):
-                entry["action"] = "deleted"
-                self.db.run(
-                    "UPDATE items SET deleted_at = now() WHERE datapack_id = %s AND meko_id = %s", (datapack, record.id)
-                )
+                if record.id not in lessons:
+                    prints |= hashes
                 # Meko keeps a deleted memory's old values in its history, with no API to remove them.
                 if record.store in ("memory", "promoted") and "identifier" in methods:
-                    report["not_deletable"].append(
-                        {"id": record.id, "what": "memory history holds identifiers written in clear, around or before the gateway",
-                         "remedy": "datapack_delete", "harmless": False}
-                    )
-            else:
+                    note = {"datapack": datapack, "id": record.id,
+                            "what": "memory history holds identifiers written in clear, around or before the gateway",
+                            "remedy": "DELETE /datapacks/{datapack}", "harmless": False}
+                    if note not in state["history"]:
+                        state["history"].append(note)
+        state["prints"] = sorted(prints - boilerplate)
+
+    def _delete(self, datapack, subject, identifiers, records, state) -> None:
+        present = {(r.store, r.id): r for r in records}
+        lessons = self._lessons(datapack)
+        for entry in state["found"].values():
+            if entry["datapack"] != datapack or "action" in entry:
+                continue
+            record = present.get((entry["store"], entry["id"]))
+            if record and record.id in lessons and self._keep_lesson(datapack, subject, record, identifiers, records, state):
+                entry["action"] = "kept (lesson)"
+            elif record and not self.meko.delete(datapack, record, self.gw.thread(datapack, "eraser")):
                 encrypted = "\nCFENC1:" in record.text
                 entry["action"] = "shredded (encrypted)" if encrypted else "not deletable"
-                report["not_deletable"].append(
-                    {"id": record.id, "what": "artifact: this Meko build has no artifact_delete",
-                     "remedy": "none needed, ciphertext" if encrypted else "datapack_delete", "harmless": encrypted}
+            else:  # deleted now, or by an earlier attempt
+                entry["action"] = "deleted"
+                self.db.run(
+                    "UPDATE items SET deleted_at = now() WHERE datapack_id = %s AND meko_id = %s",
+                    (datapack, entry["id"]),
                 )
-        self._forget_queries(datapack, subject, identifiers, report)
-        left = [
-            r for r in self.meko.records(datapack)
-            if r.store != "artifact" and '"cf_report"' not in r.text
-            and (subject in r.text or pii.mentions(r.text, identifiers))
-        ]
-        report["not_deletable"] += [
-            {"id": r.id, "what": f"{r.store} still present after deletion", "remedy": "retry", "harmless": False}
-            for r in left
-        ]
-        return fingerprints
+            self._save(subject, state)
 
-    def _keep_lesson(self, datapack, subject, record, methods, identifiers, fingerprints, report) -> bool:
-        """A lesson stays only with no subject data and enough other contributors; else it may be rewritten."""
+    def _check(self, datapack, subject, identifiers, own, state) -> tuple[list, list]:
+        """Read the datapack again: what is still there, and what cannot be accounted for."""
+        known = {r["meko_id"] for r in self.db.all("SELECT meko_id FROM items WHERE datapack_id = %s", (datapack,))}
+        mentioned = {
+            r["meko_id"]
+            for r in self.db.all(
+                "SELECT w.meko_id FROM weak_mentions w JOIN items i USING (datapack_id, meko_id) "
+                "WHERE w.datapack_id = %s AND w.subject_id = %s AND i.deleted_at IS NULL",
+                (datapack, subject),
+            )
+        }
+        left, review = [], []
+        for record in self.meko.records(datapack):
+            if record.sha256 in own:
+                continue
+            entry = {"datapack": datapack, "store": record.store, "id": record.id}
+            strength = _strength(record, identifiers)
+            if record.store != "artifact" and (subject in record.text or strength == "strong"):
+                left.append(
+                    {"datapack": datapack, "id": record.id, "what": f"{record.store} still present after deletion",
+                     "remedy": "DELETE /datapacks/{datapack}", "harmless": False}
+                )
+            elif record.id not in known:
+                review.append({**entry, "why": "not in lineage: written around the gateway, or a write that failed"})
+            elif record.id in mentioned or (strength == "weak" and record.store != "artifact"):
+                review.append({**entry, "why": "holds one word of the name: may be about them, or not"})
+        return left, review
+
+    def _keep_lesson(self, datapack, subject, record, identifiers, records, state) -> bool:
+        """A lesson stays word for word only if it is an aggregate of enough others and holds nothing of
+        this person. Otherwise it may be derived again from the others' notes alone, or is deleted."""
+        entry = state["lessons"].get(record.id)
+        if entry and "action" in entry:
+            return entry["action"] == "kept"
         data = json.loads(record.text)
         text = data.get("text") or data.get("memory") or ""
         others = self.db.contributors(datapack, record.id, subject)
+        prints = set(state["prints"])
 
         def clean(candidate: str) -> bool:
             return (
                 bool(candidate)
                 and not pii.TOKEN.search(candidate)
                 and not pii.mentions(candidate, identifiers)
-                and not record_shingles(json.dumps({"text": candidate})) & fingerprints
+                and not {self.vault.fingerprint(s) for s in record_shingles(Record("", "", "", [candidate]))} & prints
             )
 
-        entry = {"id": record.id, "other_contributors": others, "k": self.k}
-        report["lessons"].append(entry)
-        if others >= self.k and clean(text) and "identifier" not in methods:
-            self.db.run(
-                "DELETE FROM item_subjects WHERE datapack_id = %s AND meko_id = %s AND subject_id = %s",
-                (datapack, record.id, subject),
-            )
+        entry = state["lessons"][record.id] = {"id": record.id, "other_contributors": others, "k": self.k}
+        about_them = self.db.one(
+            "SELECT 1 AS yes FROM item_subjects WHERE datapack_id = %s AND meko_id = %s AND subject_id = %s",
+            (datapack, record.id, subject),
+        )
+        if others >= self.k and not about_them and clean(text):
             entry["action"] = "kept"
             return True
-        safe = ""
+        safe, sources = "", []
         if others >= self.k:
+            parents = {
+                r["parent_id"]
+                for r in self.db.all(
+                    "SELECT parent_id FROM item_parents WHERE datapack_id = %s AND meko_id = %s", (datapack, record.id)
+                )
+            }
+            gone = {e["id"] for e in state["found"].values() if e["datapack"] == datapack}
+            survivors = [r for r in records if r.id in parents - gone and r.store in ("memory", "promoted")]
+            sources = [r.id for r in survivors]
             try:
-                rewritten = self.llm.rewrite(text, subject)
-                if clean(rewritten) and rewritten != text:
-                    safe, _ = self.gw.redact(rewritten)
+                if survivors:
+                    # The old wording is never given to the model, so nothing of it can come through.
+                    written = self.llm.lesson([json.loads(r.text)["text"] for r in survivors])
+                    if clean(written):
+                        safe = self.gw.redact(written)[0]
             except (LeakError, httpx.HTTPError):
                 safe = ""  # a model that fails or leaks never blocks an erasure: the lesson goes
         if safe:
+            conversation = self.gw.thread(datapack, "eraser")
             new = self.meko.call(
-                "memory_add", datapack_id=datapack, agent_id="eraser",
-                conversation_id=self.gw.thread(datapack, "eraser"), text=safe,
+                "memory_add", datapack_id=datapack, agent_id="eraser", conversation_id=conversation, text=safe
             )["results"][0]["id"]
-            keep = [
-                r["subject_id"]
-                for r in self.db.all(
-                    "SELECT subject_id FROM item_subjects WHERE datapack_id = %s AND meko_id = %s AND subject_id <> %s",
-                    (datapack, record.id, subject),
-                )
-            ]
-            self.db.add_item(datapack, new, "memory", "eraser", keep, lesson=True)
+            self.db.add_item(datapack, new, "memory", "eraser", parents=sources, lesson=True)
             if record.store == "promoted":
                 self.meko.call(
                     "memory_promote", datapack_id=datapack, agent_id="eraser",
-                    conversation_id=self.gw.thread(datapack, "eraser"), memory_ids=[new],
+                    conversation_id=conversation, memory_ids=[new],
                 )
                 self.db.run("UPDATE items SET kind = 'promoted' WHERE datapack_id = %s AND meko_id = %s", (datapack, new))
             entry.update(action="rewritten", replacement=new)
@@ -201,11 +289,11 @@ class Eraser:
             entry["action"] = "deleted"
         return False
 
-    def _forget_queries(self, datapack, subject, identifiers, report) -> None:
+    def _forget_queries(self, datapack, subject, identifiers, state) -> None:
         for question in self.meko.questions(datapack):
-            if subject in question["query"] or pii.mentions(question["query"], identifiers):
+            if subject in question["query"] or pii.strength(question["query"], identifiers) == "strong":
                 for conversation in question["conversations"] or [""]:
-                    report["context_gap_queries_deleted"] += self.meko.forget_asks(datapack, conversation)
+                    state["queries"] += self.meko.forget_asks(datapack, conversation)
 
     # -- reports ----------------------------------------------------------------------------------
 
@@ -216,23 +304,38 @@ class Eraser:
         def record(conn):
             row = conn.execute("SELECT hash FROM reports ORDER BY seq DESC LIMIT 1").fetchone()
             sealed["prev"] = row["hash"] if row else GENESIS
-            sealed["hash"] = hashlib.sha256((sealed["prev"] + body).encode()).hexdigest()
+            sealed["hash"] = _sha(sealed["prev"] + body)
             conn.execute(
                 "INSERT INTO reports (subject_id, body, prev_hash, hash) VALUES (%s, %s, %s, %s)",
                 (subject, body, sealed["prev"], sealed["hash"]),
             )
+            conn.execute("DELETE FROM journal WHERE subject_id = %s", (subject,))
 
         # One transaction: there is never a destroyed key without its report.
         self.vault.shred(subject, then=record)
-        digest, prev = sealed["hash"], sealed["prev"]
-        for datapack in self.db.datapacks("customer")[-1:]:
-            self.meko.call(
-                "artifact_put", datapack_id=datapack, agent_id="eraser",
-                conversation_id=self.gw.thread(datapack, "eraser"),
-                filename=f"erasure-report-{report['report_id']}.json", content_type="application/json",
-                content_base64=base64.b64encode(body.encode()).decode(),
-            )
-        return {**report, "hash": digest, "prev_hash": prev}
+        self._file_report(subject)
+        return {**report, "hash": sealed["hash"], "prev_hash": sealed["prev"]}
+
+    def _file_report(self, subject: str) -> None:
+        """Keep a copy of the report in Meko, once."""
+        row = self.db.one("SELECT body FROM reports WHERE subject_id = %s", (subject,))
+        if not row:
+            return
+        body = row["body"]
+        for datapack in reversed(self.db.datapacks("customer")):
+            try:
+                records = self.meko.records(datapack)
+            except MekoGone:
+                continue
+            if not any(r.sha256 == _sha(body) for r in records):
+                reply = self.meko.call(
+                    "artifact_put", datapack_id=datapack, agent_id="eraser",
+                    conversation_id=self.gw.thread(datapack, "eraser"),
+                    filename=f"erasure-report-{json.loads(body)['report_id']}.json", content_type="application/json",
+                    content_base64=base64.b64encode(body.encode()).decode(),
+                )
+                self.db.add_item(datapack, reply["artifact_id"], "artifact", "eraser")
+            return
 
     def report(self, subject: str) -> dict:
         row = self.db.one("SELECT body, hash, prev_hash FROM reports WHERE subject_id = %s", (subject,))
@@ -243,7 +346,7 @@ class Eraser:
     def verify_chain(self) -> dict:
         prev, count = GENESIS, 0
         for row in self.db.all("SELECT seq, body, prev_hash, hash FROM reports ORDER BY seq"):
-            if row["prev_hash"] != prev or hashlib.sha256((prev + row["body"]).encode()).hexdigest() != row["hash"]:
+            if row["prev_hash"] != prev or _sha(prev + row["body"]) != row["hash"]:
                 return {"valid": False, "broken_at": row["seq"]}
             prev, count = row["hash"], count + 1
         return {"valid": True, "reports": count, "head": prev}
