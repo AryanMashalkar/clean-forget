@@ -21,6 +21,7 @@ from .config import ROOT, Config
 from .db import fresh_url
 from .demo import fake_customer, identifiers
 from .gateway import LeakError
+from .hard_cases import run_cases
 from .meko import MekoError
 
 KINDS = [
@@ -98,6 +99,10 @@ def naive_delete(app: App, datapack: str, person: dict, thread: str) -> None:
                 call("knowledgebase_delete_document", conversation_id=thread, document_id=chunk["document_id"])
             except MekoError:
                 pass  # a promoted memory's chunk, or already gone
+    # Promoted memories have no MCP delete tool: a diligent team would find the REST route.
+    for record in meko.records(datapack):
+        if record.store == "promoted" and name in record.text:
+            meko.delete(datapack, record, thread)
     for conversation in call("conversation_list", limit=200)["conversations"]:
         if name in (conversation["title"] or ""):
             call("conversation_delete", agent_id=conversation["agent_id"], conversation_id=conversation["id"])
@@ -236,6 +241,9 @@ def _run(app, clean, naive, people, erase, seed, folder) -> str:
         row("**total**", total, sum(after_naive["readable"].values()), sum(after_clean["readable"].values()),
             f"{sum(recall.values())}/{total}"),
         "",
+        "This table is the easy case: every Clean Forget item was written with its subject or parents, so "
+        "lineage alone finds it. The hard cases are below.",
+        "",
         "Encrypted artifacts stay in Meko (this build cannot delete them) and count as not readable.",
         "",
         "## Records in Meko's export holding an erased person's raw identifier",
@@ -247,14 +255,16 @@ def _run(app, clean, naive, people, erase, seed, folder) -> str:
         row("median seconds per erasure", f"{statistics.median(naive_times):.2f}", f"{statistics.median(clean_times):.2f}"),
         row("slowest erasure, seconds", f"{max(naive_times):.2f}", f"{max(clean_times):.2f}"),
         "",
-        "The naive arm searches Meko for the name and deletes the matches with the ordinary tools. "
+        "The naive arm searches Meko for the name and deletes the matches with the delete tools, plus the "
+        "REST route for promoted memories. "
         "Clean Forget's time includes discovery, deletion and its own attack.",
         "",
         "## Clean Forget details",
         "",
         f"- Report statuses: {statuses()}",
         f"- Attack probes: {sum(r['attack']['probes'] for r in reports)}; "
-        f"recoveries: {sum(len(r['attack']['recovered']) for r in reports)}",
+        f"recoveries: {sum(len(r['attack']['recovered']) for r in reports)} (a store that only ever received "
+        "tokens cannot return raw names, so this mainly checks that nothing went around the gateway)",
         f"- Lessons with enough contributors (k={app.config.k_threshold}) kept: {sum(x in held for x in lessons)}/{len(lessons)}",
         f"- Single-contributor lessons of erased people removed: {sum(x not in held for x in narrow)}/{len(narrow)}",
         f"- Other customers' items left intact: {others}/{others_total}",
@@ -270,6 +280,7 @@ def _run(app, clean, naive, people, erase, seed, folder) -> str:
         f"Missed {sum(o == 'MISSED' for _, o in outcomes)} of {len(outcomes)}. A missed item is still erased if it "
         "was written with its subject or parents named (lineage). Otherwise it is not found.",
         "",
+        *run_cases(),
     ]
     return "\n".join(lines)
 

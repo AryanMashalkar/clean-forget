@@ -1,6 +1,6 @@
 """The only door to Meko: redacts every text on the way in and records lineage.
 
-No raw identifier is ever sent to Meko; what cannot be redacted is refused.
+Identifiers it recognises never reach Meko raw; text that still looks personal is refused.
 """
 
 import base64
