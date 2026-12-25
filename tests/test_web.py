@@ -61,6 +61,20 @@ def test_web_room_pair_read_probe_and_serve(app, tmp_path):
     assert note not in left and talk not in left and left[draft]["shredded"] and left[draft]["shown"] == ""
     assert after["reports"][sid]["hash"] == report["hash"]
 
+    # The viewer's own words: found while a person is there, not after, and never stored anywhere.
+    assert TestClient(api).post("/demo/try", json={"text": "anything"}).status_code == 401
+    other = room["people"][1]
+    client.post("/memories", json={"text": f"{other['name']} likes evenings", "subjects": [other["subject_id"]]})
+    typed = "Zyqqorvan Blint"
+    for text in (person["name"], person["phone"], typed):
+        tried = client.post("/demo/try", json={"text": text}).json()
+        assert tried["matching"] == 0 and tried["records"] == [] and tried["answers"] > 0, (text, tried)
+        assert text != typed or typed not in str(tried)
+    assert client.post("/demo/try", json={"text": other["name"]}).json()["records"]
+    for datapack in app.db.datapacks():
+        assert typed.encode() not in b"".join(app.meko.export(datapack).values())
+        assert typed not in str(app.meko.questions(datapack))
+
     # A new room replaces the old one.
     assert draft not in {i["id"] for i in client.post("/demo/reset").json()["items"]}
     # Nothing of an earlier room's people is left to redact against; only the new four are live.

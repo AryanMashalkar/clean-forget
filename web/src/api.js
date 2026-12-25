@@ -24,6 +24,7 @@ const DOING = [
   [/^\/items\/[^/]+\/why/, 'reading why'],
   [/^\/demo\/reset/, 'opening a fresh room'],
   [/^\/demo\/probe/, 'searching for this person'],
+  [/^\/demo\/try/, 'searching for your words'],
   [/^\/demo\/pair/, 'opening the link'],
   [/^\/(conversations|memories|knowledge)/, 'writing the notes'],
   [/^\/campaigns/, 'building the campaign'],

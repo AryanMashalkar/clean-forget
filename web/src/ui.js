@@ -251,6 +251,21 @@ export class UI {
     );
   }
 
+  /** What came back for the viewer's own words. */
+  tried({ answers, matching, records, closest }) {
+    const found = matching > 0 || records.length > 0;
+    const verdict = found ? 'Something still holds what you typed.' : 'Nothing that came back holds what you typed.';
+    this.announce(verdict);
+    return [
+      h('h2', {}, verdict),
+      h('p', {}, `The searches gave ${plural(answers, 'answer')}; ${matching} of them ${matching === 1 ? 'holds' : 'hold'} your words. ${plural(records.length, 'stored record')} ${records.length === 1 ? 'holds' : 'hold'} them.`),
+      records.length > 0 && h('p', {}, records.map((r) => `${r.store} ${shortId(r.id)}`).join(', ')),
+      h('p', {}, 'A search by meaning returns its nearest records whatever you ask, so an answer is not a match. This checks the wording you typed, not every way of describing someone.'),
+      closest.length > 0 && h('h3', {}, 'The closest answers, as a reader gets them'),
+      closest.map((a) => h('p', { class: 'quote' }, a.reader, a.matches ? h('small', {}, ' (holds your words)') : '')),
+    ];
+  }
+
   reading(item, model, report, { onPick, onClose }) {
     const byId = new Map(model.items.map((i) => [i.id, i]));
     const link = (id) => (byId.has(id) ? h('button', { type: 'button', class: 'link', onclick: () => onPick(id) }, `${kindOf(byId.get(id)).toLowerCase()} ${shortId(id)}`) : h('span', {}, shortId(id)));

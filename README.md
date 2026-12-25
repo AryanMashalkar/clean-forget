@@ -83,11 +83,16 @@ agents write, takes one erasure request and shows what was found, washed out, at
 and sealed; then you can look around, read any record as stored and as a reader gets it, erase another
 customer and check the report chain. It works without WebGL and with reduced motion.
 
+- After an erasure, **Try to get them back** (in Explore) takes anything you type, runs it through
+  `context_search`, `memory_search` and `knowledgebase_search` and against every stored record, and shows what
+  came back. The words go to Meko only in searches it does not record, and the app neither stores, logs nor
+  echoes them; if Meko has been set to keep call contents, the box refuses. It matches wording, so it does not
+  show that no paraphrase is left.
 - It runs on its own new database schema, and "new room" deletes that schema's datapacks only.
 - The address carries a one-time pairing code in its fragment, traded once for the API token, which is kept
   in the tab's session storage. A second browser asks for the token.
 - It adds `POST /demo/pair`, `POST /demo/reset`, `GET /demo/hall` (what Meko holds, with what a reader can
-  make of it) and `POST /demo/probe` (the attacker's searches, counted). All but `pair` need the token.
+  make of it), `POST /demo/probe` (the attacker's searches, counted) and `POST /demo/try` (your own words). All but `pair` need the token.
   `make serve` does not have these routes.
 - Design notes: [DESIGN.md](DESIGN.md). Frontend tests: `cd web && npm test`.
 

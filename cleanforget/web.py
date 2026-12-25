@@ -21,6 +21,7 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from . import pii
 from .api import create_app
 from .app import App
 from .config import ROOT, Config
@@ -48,6 +49,25 @@ class ProbeIn(BaseModel):
 
 def _turns(record) -> list[dict]:
     return json.loads(record.text).get("turns") or []
+
+
+class TryIn(BaseModel):
+    text: str = Field(min_length=2, max_length=200)
+
+
+def _holds(typed: str, text: str) -> bool:
+    """Whether text holds what was typed, ignoring case, accents and (from four characters) punctuation."""
+    needle, hay = pii.normalize(typed).casefold().strip(), pii.normalize(text).casefold()
+    squeezed = pii.compact(needle)
+    return needle in hay or (len(squeezed) >= 4 and squeezed in pii.compact(hay))
+
+
+def _answers(reply: dict) -> list[str]:
+    found = reply.get("results") or []
+    if isinstance(found, dict):  # context_search groups its answers by store
+        conv = found.get("conversation") or {}
+        found = [*(found.get("memory") or []), *(found.get("knowledge_base") or []), *(conv.get("hits") or [])]
+    return [hit.get("memory") or hit.get("chunk_text") or hit.get("content") or "" for hit in found]
 
 
 class World:
@@ -149,6 +169,41 @@ class World:
             return {"ready": bool(self.subjects), "people": self.people(), "items": self.items() if self.subjects else [],
                     "reports": self.reports(), "llm": self.svc.llm.name}
 
+    def try_back(self, typed: str) -> dict:
+        """Run the viewer's own words as searches and against every stored record. What they typed is
+        sent to Meko only in unrecorded searches, and is neither stored nor logged nor echoed."""
+        svc, gw = self.svc, self.svc.gateway
+        try:  # Meko's owner can have it keep every call's arguments: then the words would be stored
+            kept = svc.meko.rest("GET", "/settings/call-contents", missing_ok=True)
+            if kept.status_code != 404 and kept.json()["data"].get("keep"):
+                raise HTTPException(409, "Meko is set to keep call contents, so nothing typed here is sent to it.")
+        except (KeyError, ValueError):
+            raise HTTPException(502, "could not check what Meko keeps of a call") from None
+        answers, records = {}, []
+        with svc.db.lock():
+            for datapack in svc.db.datapacks():
+                conversation = secrets.token_hex(16)
+                for tool in ("context_search", "memory_search", "knowledgebase_search"):
+                    args = {"datapack_id": datapack, "conversation_id": conversation, "query": typed}
+                    if tool != "knowledgebase_search":
+                        args["agent_id"] = "attacker"
+                    for text in _answers(svc.meko.call(tool, unrecorded=True, **args)):
+                        answers.setdefault(NOISE.sub("", text).strip(), None)
+                for record in gw.records(datapack):
+                    if record.store == "artifact" and record.agent_id == "eraser":
+                        continue
+                    held = " ".join(record.human)
+                    if _holds(typed, held) or _holds(typed, gw.reveal(held)):
+                        records.append({"store": record.store, "id": record.id})
+        shown = [{"stored": t[:240], "reader": gw.reveal(t)[:240]} for t in answers if t]
+        for answer in shown:
+            answer["matches"] = _holds(typed, answer["stored"]) or _holds(typed, answer["reader"])
+        shown.sort(key=lambda a: not a["matches"])
+        return {
+            "answers": len(shown), "matching": sum(a["matches"] for a in shown), "records": records,
+            "closest": shown[:4],
+        }
+
     def probe(self, subject: str, terms: list[str]) -> dict:
         """Ask Meko for the person the way the attacker does, and count the answers that still lead to them."""
         svc, gw = self.svc, self.svc.gateway
@@ -208,6 +263,10 @@ def create_web_app(services: App | None = None, dist: Path = DIST, code: str | N
     @api.post("/demo/probe", dependencies=private)
     def probe(body: ProbeIn):
         return world.probe(body.subject_id, body.terms)
+
+    @api.post("/demo/try", dependencies=private)
+    def try_back(body: TryIn):
+        return world.try_back(body.text)
 
     @api.middleware("http")
     async def headers(request, call_next):

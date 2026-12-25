@@ -327,10 +327,37 @@ function browse() {
   });
   const team = model.items.filter((i) => i.about.length !== 1).map((i) => i.id);
   $('#browse-list').replaceChildren(
+    reports.length > 0 ? tryBox() : '',
     ...groups,
     h('details', {}, h('summary', {}, 'The team’s shared work'), list(team)),
     h('div', { class: 'choices' }, h('button', { type: 'button', class: 'primary', onclick: runStory }, 'Run the story again'), reports.length > 0 && h('button', { type: 'button', onclick: chainOnly }, 'Check the chain')),
     h('p', { id: 'browse-chain', 'aria-live': 'polite' }),
+  );
+}
+
+/** After an erasure: the viewer's own attempt. The words go to the backend once and are kept nowhere. */
+function tryBox() {
+  const input = h('input', { type: 'text', id: 'try', maxlength: '200', minlength: '2', required: true, autocomplete: 'off', spellcheck: 'false' });
+  const button = h('button', { type: 'submit' }, 'Search');
+  return h(
+    'form',
+    {
+      class: 'try',
+      onsubmit: async (event) => {
+        event.preventDefault();
+        button.disabled = true;
+        const result = await ctx.attempt(() => ctx.api('/demo/try', { text: input.value }));
+        button.disabled = false;
+        if (!result || result === true) return;
+        if (innerWidth <= 860) $('#browse-box').open = false;
+        ui.panel(h('button', { type: 'button', class: 'close', onclick: () => ui.closePanel() }, 'Back'), ...ui.tried(result));
+        $('#panel .close')?.focus({ preventScroll: true });
+      },
+    },
+    h('label', { for: 'try' }, 'Try to get them back'),
+    h('p', {}, 'Type a name, a number, anything you remember about them.'),
+    input,
+    button,
   );
 }
 
