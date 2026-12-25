@@ -64,6 +64,10 @@ class World:
             # Only ever this schema's own datapacks: the web app never shares a database with real data.
             for datapack in svc.db.datapacks():
                 svc.gateway.delete_datapack(datapack)
+            # Their data is gone with the datapacks, so earlier rooms' people go too: nothing would
+            # ever erase them, and every write would go on being checked against all of them.
+            svc.db.run("DELETE FROM identifiers")
+            svc.db.run("UPDATE subjects SET wrapped_key = NULL, status = 'erased', erased_at = now() WHERE wrapped_key IS NOT NULL")
             self.subjects = []
             svc.datapack("customer")
             svc.gateway.add_knowledge(svc.datapack("brand"), "research", BRAND, about_no_one=True)

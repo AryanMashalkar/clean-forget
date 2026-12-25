@@ -53,3 +53,6 @@ def test_web_room_pair_read_probe_and_serve(app, tmp_path):
 
     # A new room replaces the old one.
     assert draft not in {i["id"] for i in client.post("/demo/reset").json()["items"]}
+    # Nothing of an earlier room's people is left to redact against; only the new four are live.
+    assert {s for s, _, _ in app.vault.live()} == {p["subject_id"] for p in client.get("/demo/hall").json()["people"]}
+    assert client.get("/reports/verify").json()["valid"]

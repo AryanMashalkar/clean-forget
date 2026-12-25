@@ -99,12 +99,12 @@ function emulsion(g, r, x, y, w, h) {
   g.globalAlpha = 1;
 }
 
-function marked(g, line, x, y, marks) {
+function marked(g, line, x, y, marks, size) {
   for (const mark of marks) {
     const at = line.indexOf(mark);
     if (at < 0) continue;
     g.fillStyle = AMBER;
-    g.fillRect(x + g.measureText(line.slice(0, at)).width - 3, y - 30, g.measureText(mark).width + 6, 40);
+    g.fillRect(x + g.measureText(line.slice(0, at)).width - 3, y - size * 0.8, g.measureText(mark).width + 6, size * 1.05);
   }
   g.fillStyle = INK;
   g.fillText(line, x, y);
@@ -169,15 +169,25 @@ export function drawPrint(g, item, marks = []) {
     g.font = `26px ${DATA}`;
     g.fillText('Only ciphertext is left', 48, 132);
   } else {
-    emulsion(g, r, 24, 24, w - 48, 244);
-    specimen(g, item.id, 170, 40, 300, 224);
+    emulsion(g, r, 24, 24, w - 48, 180);
+    specimen(g, item.id, 200, 34, 270, 162);
     g.fillStyle = CHALK;
     g.font = `italic 50px ${BODY}`;
     const [first, ...rest] = kindOf(item).split(' ');
     g.fillText(first, 48, 92);
     if (rest.length) g.fillText(rest.join(' '), 48, 140);
-    g.font = `38px ${BODY}`;
-    wrap(g, item.shown || item.stored, w - 80, 7).forEach((line, i) => marked(g, line, 40, 320 + i * 45, marks));
+    // As large as the words allow: the film has to be readable from across a room.
+    // A stamp takes the foot of the sheet, so a stamped print keeps its words above it.
+    const [top, room] = [218, ['kept', 'review', 'failed'].includes(item.state) ? 285 : 390];
+    let size = 60;
+    let text;
+    do {
+      g.font = `${size}px ${BODY}`;
+      text = wrap(g, item.shown || item.stored, w - 80, Infinity);
+    } while (text.length * size * 1.16 > room && (size -= 4) >= 36);
+    size = Math.max(size, 36);
+    g.font = `${size}px ${BODY}`;
+    wrap(g, item.shown || item.stored, w - 80, Math.floor(room / (size * 1.16))).forEach((line, i) => marked(g, line, 40, top + size + i * size * 1.16, marks, size));
     g.fillStyle = '#3d5d86';
     g.font = `24px ${DATA}`;
     g.fillText(item.role === 'brand' ? 'about no one' : `${item.agent} agent`, 40, h - 30);

@@ -1,6 +1,6 @@
 // The film: nine scenes. Each asks the backend once (act), then shows what came back (play).
 import { chime, knock } from './sound.js';
-import { firstName, kindOf, openItems, plural, rawNameCount, setStates, shortId, stateFor, sum, withHall } from './model.js';
+import { attackSentence, firstName, kindOf, openItems, plural, rawNameCount, setStates, shortId, stateFor, sum, unfinished, washStory, withHall } from './model.js';
 
 const WISHES = ['a morning call', 'a WhatsApp discount', 'the premium renewal', 'a festival email'];
 const QUESTION = 'who prefers mornings, discounts or renewal?';
@@ -86,9 +86,13 @@ export const scenes = [
       ctx.apply(withHall(ctx.model, hall), { animate: true });
       ctx.view.shot({ kind: 'overview' });
       const draft = ctx.model.items.find((i) => i.id === result.artifact);
+      // With no language model connected the backend follows fixed rules, and the caption must say so.
+      const offline = hall.llm === 'offline';
       ctx.ui.caption(
         'The team builds a campaign from those notes.',
-        'One agent picks who to reach; another writes a lesson and a message. Every thread records what was made from what.',
+        offline
+          ? 'No language model is connected in this run, so fixed rules stand in for it: every note is picked, and the lesson and message are assembled from them. Every thread records what was made from what.'
+          : 'One agent picks who to reach; another writes a lesson and a message. Every thread records what was made from what.',
         [`${plural(result.sources, 'note')} used`, draft?.stored.startsWith('CFENC1:') ? 'The draft is stored encrypted, under its own key' : 'Draft stored'],
       );
       await ctx.clock.wait(4.5);
@@ -101,6 +105,7 @@ export const scenes = [
     async act(ctx) {
       // Kept in this page only, so that the attack can be replayed after the backend has forgotten them.
       ctx.memo[`who:${ctx.subject}`] ??= { ...person(ctx) };
+      ctx.ui.caption('One customer speaks up.', 'First, Meko is asked what it can find about them right now.');
       return probe(ctx, 'before');
     },
     async play(ctx, probes) {
@@ -122,10 +127,12 @@ export const scenes = [
       const who = ctx.memo[`who:${ctx.subject}`];
       ctx.ui.caption('The eraser goes looking.', 'It is reading every store Meko has, following the tokens and the threads. Then it deletes, and attacks its own work.');
       ctx.view.busy(true);
+      // Drafts an earlier erasure had already sealed: this one must not claim them.
+      const already = (ctx.memo[`sealed:${ctx.subject}`] ??= ctx.model.items.filter((i) => i.state === 'sealed' || i.shredded).map((i) => i.id));
       try {
         const report = await ctx.once(`erasure:${ctx.subject}`, () => ctx.api('/erasures', { subject_id: ctx.subject }));
         ctx.hall = await ctx.api('/demo/hall');
-        return { report, hall: ctx.hall };
+        return { report, hall: ctx.hall, already };
       } finally {
         ctx.view.busy(false);
       }
@@ -140,13 +147,14 @@ export const scenes = [
       for (const entry of order) {
         const item = ctx.model.items.find((i) => i.id === entry.id);
         if (!item) continue;
-        // A phone is too narrow to read the whole room: the camera goes to each find in turn.
-        if (ctx.view.portrait) ctx.view.shot({ kind: 'ids', ids: [entry.id] }, 0.8);
+        // The whole room is too wide to read: the camera goes to each find in turn.
+        ctx.view.shot({ kind: 'ids', ids: [entry.id], side: -0.12 }, 0.8);
         ctx.apply({ ...ctx.model, hot: [...ctx.model.hot, entry.id] }, { animate: true });
         ctx.ui.addFact(`${kindOf(item)} ${shortId(entry.id)}: found by ${entry.found_by.join(' + ')}`);
-        await ctx.clock.wait(0.85);
+        await ctx.clock.wait(1.3);
       }
       const readers = [...new Set(report.exposure.map((e) => e.agent))];
+      ctx.view.shot({ kind: 'ids', ids: shown, side: -0.12 }, 1.6);
       ctx.ui.addFact(`${plural(report.found.length, 'trace')} in all${readers.length ? `, already read by the ${readers.join(' and ')} agent${readers.length > 1 ? 's' : ''}` : ''}`);
     },
   },
@@ -154,13 +162,10 @@ export const scenes = [
     name: 'Wash',
     dwell: 8,
     async play(ctx) {
-      const { report, hall } = ctx.data.Find;
+      const { report, hall, already } = ctx.data.Find;
       const states = new Map(report.found.map((f) => [f.id, { state: stateFor(f.action), by: f.found_by }]));
       const washedIds = [...states.keys()];
       const deleted = report.found.filter((f) => stateFor(f.action) === 'washed');
-      const sealed = report.found.filter((f) => stateFor(f.action) === 'sealed').length;
-      const kept = report.lessons.filter((l) => l.action === 'kept');
-      const rewritten = report.lessons.filter((l) => l.action === 'rewritten').length;
       const failed = report.found.filter((f) => stateFor(f.action) === 'failed');
       ctx.ui.caption('Washed out.', 'What can be deleted is deleted. What Meko cannot delete loses its key, and is unreadable from then on.');
       const changing = washedIds.filter((id) => ctx.model.items.some((i) => i.id === id && stateFor(report.found.find((f) => f.id === id).action) !== 'kept'));
@@ -168,14 +173,7 @@ export const scenes = [
       const next = withHall(setStates(ctx.model, states), hall);
       await ctx.apply({ ...next, hot: next.hot.filter((id) => states.get(id)?.state !== 'washed') }, { animate: true });
       const gone = deleted.filter((f) => !hall.items.some((i) => i.id === f.id)).length;
-      const story = [
-        `${plural(deleted.length, 'record')} deleted from Meko.`,
-        sealed && `${plural(sealed, 'draft')} could not be deleted there, so its key was destroyed.`,
-        kept.length && `A campaign lesson stays: ${kept[0].other_contributors} other people are in it, and it names no one.`,
-        rewritten && `${plural(rewritten, 'lesson')} rewritten from other people’s notes.`,
-        failed.length && `${plural(failed.length, 'record')} could not be removed.`,
-      ];
-      ctx.ui.caption(failed.length || gone !== deleted.length ? 'Washed, but not all of it.' : 'Washed out.', story.filter(Boolean).join(' '), [`Storage read again: ${gone} of ${deleted.length} deleted records are gone`]);
+      ctx.ui.caption(failed.length || gone !== deleted.length ? 'Washed, but not all of it.' : 'Washed out.', washStory(report, new Set(already)), [`Storage read again: ${gone} of ${deleted.length} deleted records are gone`]);
       await ctx.view.shot({ kind: 'ids', ids: washedIds.filter((id) => ctx.model.items.some((i) => i.id === id)), side: 0.2 }, 2.4);
     },
   },
@@ -191,7 +189,7 @@ export const scenes = [
       const before = sum(ctx.data.Request, 'leading');
       const leading = sum(probes, 'leading');
       const ids = rowIds(ctx);
-      ctx.ui.caption('Then it tries to get them back.', `The attacker agent made ${report.attack.probes} probes with their name, phone and email. ${report.attack.recovered.length ? `${report.attack.recovered.length} kinds of hit came back.` : 'None brought them back.'}`);
+      ctx.ui.caption('Then it tries to get them back.', attackSentence(report.attack));
       await ctx.view.shot({ kind: 'ids', ids, side: -0.3 }, 2);
       const who = ctx.memo[`who:${ctx.subject}`];
       const flight = ctx.view.volley(probes.map((p) => p.term), ids);
@@ -213,8 +211,9 @@ export const scenes = [
       const decisions = (ctx.memo[`decisions:${ctx.subject}`] ??= { report: found.report, made: {} });
       let { report } = decisions;
       const waiting = () => openItems(report).filter((e) => !decisions.made[e.id]);
+      const open = () => (report.status === 'complete' ? '' : ` Still open: ${unfinished(report).join(' ')}`);
       if (!openItems(found.report).length) {
-        ctx.ui.caption('Nothing is left for a person to decide.', `The backend reports: ${report.status}.`);
+        ctx.ui.caption(report.status === 'complete' ? 'Nothing is left for a person to decide.' : 'Nothing here can be settled by a click.', `The backend reports: ${report.status}.${open()}`);
         await ctx.view.shot({ kind: 'overview' });
         return;
       }
@@ -226,6 +225,7 @@ export const scenes = [
       ];
       ctx.apply(setStates(ctx.model, new Map(stamps)), { animate: true });
       let asked = 0;
+      const story = ctx.story();
       while (waiting().length) {
         const entry = waiting()[0];
         const item = ctx.model.items.find((i) => i.id === entry.id);
@@ -239,15 +239,23 @@ export const scenes = [
           { label: 'Delete it', value: 'delete' },
         ]);
         if (!decision) return; // left undecided: the report stays needs_review, and says so
-        report = await ctx.attempt(() => ctx.api(`/erasures/${ctx.subject}/review`, { item_id: entry.id, decision }));
-        if (!report) return;
+        // No Replay or Next while the decision is on its way.
+        ctx.busy(true);
+        const answer = await ctx.attempt(() => ctx.api(`/erasures/${ctx.subject}/review`, { item_id: entry.id, decision }));
+        // The viewer may have left while the backend was answering: ask nothing more.
+        if (ctx.story() !== story) return;
+        if (!answer) return 'stop';
+        report = answer;
         decisions.made[entry.id] = decision;
         decisions.report = report;
-        ctx.hall = await ctx.attempt(() => ctx.api('/demo/hall')) ?? ctx.hall;
+        const room = await ctx.attempt(() => ctx.api('/demo/hall'));
+        if (!room) return 'stop';
+        ctx.hall = room;
+        ctx.busy(false);
         const next = setStates(ctx.model, new Map([[entry.id, { state: after(entry.id, decision) }]]));
         await ctx.apply(withHall(next, ctx.hall), { animate: true });
       }
-      ctx.ui.caption('Decided.', `A new report saying so has been added to the chain. The backend now reports: ${report.status}.`);
+      ctx.ui.caption('Decided.', `A new report saying so has been added to the chain. The backend now reports: ${report.status}.${open()}`);
       await ctx.view.shot({ kind: 'overview' });
     },
   },
@@ -260,9 +268,14 @@ export const scenes = [
     async play(ctx, report) {
       const complete = report.status === 'complete';
       ctx.apply({ ...ctx.model, safelight: false, hot: ctx.model.hot }, { animate: true });
+      const open = {
+        incomplete: ['The report says what failed.', 'Something could not be removed, so it is marked incomplete. The details are under “Still open”.'],
+        needs_review: ['The report says what is still open.', 'It is not marked complete while anything is waiting.'],
+      };
       ctx.ui.caption(
-        complete ? 'The report develops.' : 'The report says what is still open.',
-        complete ? 'Sealed into a chain: change one letter of an old report and the check fails. Someone who can rewrite the whole database could redo the chain, so publish the latest seal elsewhere.' : 'It is not marked complete while anything is waiting.',
+        ...(complete
+          ? ['The report develops.', 'Sealed into a chain: change one letter of an old report and the check fails. Someone who can rewrite the whole database could redo the chain, so publish the latest seal elsewhere.']
+          : (open[report.status] ?? open.needs_review)),
       );
       ctx.showReport(report);
       chime();

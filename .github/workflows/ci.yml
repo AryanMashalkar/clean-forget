@@ -20,6 +20,8 @@ jobs:
             .local/mekohome/.meko/models
           key: meko-${{ runner.os }}-${{ hashFiles('scripts/meko.sh') }}
       - run: make test
+      - run: npm ci --no-audit --no-fund && npm test && npm run build
+        working-directory: web
       - run: make demo
       - run: make bench && git diff --stat
       - if: failure()

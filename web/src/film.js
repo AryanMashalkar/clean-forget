@@ -27,15 +27,16 @@ export class Film {
         this.acting = true;
         ctx.onScene(i);
         const data = await ctx.attempt(() => scene.act(ctx));
-        this.acting = false;
         if (run !== this.run) return;
+        this.acting = false;
         if (data === null) return this.stop();
         ctx.data[scene.name] = data;
         ctx.onScene(i);
       }
       ctx.snapshots[i] = ctx.model;
-      await scene.play(ctx, ctx.data[scene.name]);
+      const outcome = await scene.play(ctx, ctx.data[scene.name]);
       if (run !== this.run) return;
+      if (outcome === 'stop') return this.stop();
       await ctx.clock.wait(scene.dwell);
       if (run !== this.run) return;
       ctx.clock.rush(false);
@@ -47,6 +48,7 @@ export class Film {
   /** Let the running scene finish at once, and forget it. */
   async halt() {
     this.run++;
+    this.ctx.ui.settleError();
     this.ctx.ui.cancelAsk();
     this.ctx.clock.rush(true);
     await new Promise((r) => setTimeout(r, 30));

@@ -5,7 +5,8 @@ import { kindOf, lines, shortId } from '../model.js';
 const SAY = { washed: 'Washed out: deleted', sealed: 'Key destroyed: only ciphertext is left', kept: 'Kept: about many, naming none', review: 'Needs a person', failed: 'Still there' };
 
 export class FlatView {
-  constructor(host, clock, { onPick }) {
+  constructor(host, clock, { onPick, reduced }) {
+    this.behavior = reduced ? 'auto' : 'smooth';
     this.clock = clock;
     this.onPick = onPick;
     this.root = h('div', { class: 'flat' });
@@ -70,9 +71,10 @@ export class FlatView {
   }
 
   shot(spec) {
+    const { behavior } = this;
     const node = spec.ids && this.cards.get(spec.ids[0]);
-    if (node) node.scrollIntoView({ block: 'center', behavior: 'smooth' });
-    else if (spec.kind === 'overview' || spec.kind === 'title') this.root.scrollTo({ top: 0, behavior: 'smooth' });
+    if (node) node.scrollIntoView({ block: 'center', behavior });
+    else if (spec.kind === 'overview' || spec.kind === 'title') this.root.scrollTo({ top: 0, behavior });
     return Promise.resolve();
   }
 

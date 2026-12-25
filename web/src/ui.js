@@ -1,11 +1,13 @@
 // Captions, controls, the reading and report panels. Text only; no backend calls here.
 import { $, h } from './dom.js';
-import { kindOf, shortId, plural } from './model.js';
+import { kindOf, openItems, plural, shortId, unfinished } from './model.js';
 
 export class UI {
   constructor(onResize) {
     this.onResize = onResize;
     this.asking = null;
+    this.failures = [];
+    this.opener = null;
   }
 
   /** Room the overlays take, so that the camera frames what is left. */
@@ -17,11 +19,14 @@ export class UI {
     };
     const insets = { top: 56, right: 0, bottom: 0, left: 0 };
     const stage = box('#lower');
-    if (stage && stage.height > 4) insets.bottom = innerHeight - stage.top;
     const panel = box('#panel');
+    // On a phone with a panel open during the film, the captions move to the top.
+    const above = stage && panel && !wide && stage.top < innerHeight / 3;
+    if (above) insets.top = stage.bottom;
+    else if (stage && stage.height > 4) insets.bottom = innerHeight - stage.top;
     if (panel) {
       if (wide) insets.right = innerWidth - panel.left;
-      else insets.bottom = innerHeight - panel.top;
+      else insets.bottom = above ? innerHeight - panel.top : Math.max(insets.bottom, innerHeight - panel.top);
     }
     const browse = box('#browse-box[open]');
     if (browse && wide) insets.left = browse.right;
@@ -50,7 +55,7 @@ export class UI {
     let list = $('#caption .facts');
     if (!list) $('#caption .caption-in')?.append((list = h('ul', { class: 'facts' })));
     list?.append(h('li', {}, text));
-    while (list && list.children.length > (innerWidth > 860 ? 4 : 2)) list.firstChild.remove();
+    while (list && list.children.length > 4) list.firstChild.remove();
     this.onResize();
   }
 
@@ -58,19 +63,24 @@ export class UI {
   ask(quote, choices) {
     this.cancelAsk();
     return new Promise((resolve) => {
+      const action = $('#action');
       const done = (value) => {
         this.asking = null;
-        $('#action').replaceChildren();
+        const held = action.contains(document.activeElement);
+        action.replaceChildren();
+        if (held) $('#pause').focus({ preventScroll: true });
         this.onResize();
         resolve(value);
       };
       this.asking = done;
-      $('#action').replaceChildren(
-        h('blockquote', {}, quote),
+      action.replaceChildren(
+        h('blockquote', { id: 'ask-quote', tabindex: '0' }, quote),
         h('div', { class: 'choices' }, choices.map((c) => h('button', { type: 'button', class: c.primary ? 'primary' : '', onclick: () => done(c.value) }, c.label))),
       );
       this.onResize();
-      $('#action button')?.focus({ preventScroll: true });
+      // Focus the question, never a choice: Space or Enter meant for "pause" must not decide anything.
+      action.focus({ preventScroll: true });
+      this.announce(`To decide: ${quote}`);
     });
   }
 
@@ -87,21 +97,25 @@ export class UI {
     $('#announce').textContent = text;
   }
 
+  /** One box for all failures: whoever is waiting gets the same answer, so nobody is left hanging. */
   error(message, choices) {
     return new Promise((resolve) => {
       const box = $('#error');
-      const done = (value) => {
-        box.hidden = true;
-        resolve(value);
-      };
+      this.failures.push(resolve);
       box.replaceChildren(
         h('h2', {}, 'That did not work'),
-        h('p', {}, message),
-        h('div', { class: 'choices' }, choices.map((c, i) => h('button', { type: 'button', class: i ? '' : 'primary', onclick: () => done(c.value) }, c.label))),
+        h('p', { id: 'error-text' }, message),
+        h('div', { class: 'choices' }, choices.map((c, i) => h('button', { type: 'button', class: i ? '' : 'primary', onclick: () => this.settleError(c.value) }, c.label))),
       );
       box.hidden = false;
       box.querySelector('button').focus();
     });
+  }
+
+  /** Close the failure box. With no value, whatever was waiting is given up, not retried. */
+  settleError(value = null) {
+    $('#error').hidden = true;
+    for (const resolve of this.failures.splice(0)) resolve(value);
   }
 
   askToken(message) {
@@ -113,7 +127,7 @@ export class UI {
         h('p', {}, message),
         h('label', { for: 'token' }, 'API token'),
         input,
-        h('p', { class: 'hint' }, 'In the project folder: ', h('code', {}, "od -An -tx1 .secrets/api.token | tr -d ' \\n'")),
+        h('p', { class: 'hint' }, 'The terminal running make web printed the command that shows it. By default, in the project folder: ', h('code', {}, "od -An -tx1 .secrets/api.token | tr -d ' \\n'")),
         h('button', { type: 'submit', class: 'primary' }, 'Enter'),
       );
       form.onsubmit = (event) => {
@@ -128,6 +142,7 @@ export class UI {
 
   panel(...children) {
     const panel = $('#panel');
+    if (panel.hidden) this.opener = document.activeElement;
     panel.replaceChildren(...children.flat().filter(Boolean));
     panel.hidden = children.length === 0;
     panel.scrollTop = 0;
@@ -135,8 +150,13 @@ export class UI {
   }
 
   closePanel() {
+    const held = $('#panel').contains(document.activeElement);
     $('#panel').hidden = true;
     $('#panel').replaceChildren();
+    if (held) {
+      const back = this.opener?.isConnected && this.opener.getClientRects().length ? this.opener : $('#browse-box summary');
+      back.focus({ preventScroll: true });
+    }
     this.onResize();
   }
 
@@ -145,7 +165,9 @@ export class UI {
     const words = { complete: 'Forgotten', needs_review: 'Not finished: a person still has to decide', incomplete: 'Incomplete: something could not be removed' };
     const row = (label, value) => [h('dt', {}, label), h('dd', {}, value)];
     const agents = [...new Set(report.exposure.map((e) => e.agent))];
-    const open = report.needs_review.length + report.attack.suspected_copies.length + report.attack.weak.length;
+    const open = openItems(report).length;
+    const left = report.status === 'complete' ? [] : unfinished(report);
+    const lessons = (action) => report.lessons.filter((l) => l.action === action).length;
     return [
       h(
         'article',
@@ -159,12 +181,15 @@ export class UI {
           row('Deleted', String(count('deleted') + count('rewritten'))),
           row('Ciphertext, key destroyed', String(count('shredded (encrypted)'))),
           row('Lessons kept', String(count('kept (lesson)'))),
-          row('Attacker probes', String(report.attack.probes)),
+          lessons('deleted') > 0 && row('Lessons deleted', String(lessons('deleted'))),
+          lessons('rewritten') > 0 && row('Lessons rewritten', String(lessons('rewritten'))),
+          row('Attacker checks', String(report.attack.probes)),
           row('Recovered', String(report.attack.recovered.length)),
           row('Waiting for a person', String(open)),
           row('Had read it', agents.length ? agents.join(', ') : 'no agent'),
           row('Took', `${report.duration_seconds} s`),
         ),
+        left.length > 0 && [h('h3', {}, 'Still open'), h('ul', { class: 'open' }, left.map((l) => h('li', {}, l)))],
         report.reviews?.length > 0 && h('p', {}, `Decided by a person: ${report.reviews.map((r) => `${r.decision} ${shortId(r.id)}`).join(', ')}.`),
         h('h3', {}, 'Seal'),
         h('p', { class: 'hash' }, report.hash),

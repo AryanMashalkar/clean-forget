@@ -5,7 +5,7 @@ import '@fontsource/atkinson-hyperlegible/latin-400.css';
 import '@fontsource/atkinson-hyperlegible/latin-700.css';
 import '@fontsource/atkinson-hyperlegible-mono/latin-400.css';
 import './style.css';
-import { ApiError, call, clearToken, hasToken, pairFromLink, setToken } from './api.js';
+import { ApiError, call, clearToken, doing, hasToken, pairFromLink, setToken } from './api.js';
 import { Clock } from './clock.js';
 import { $, h } from './dom.js';
 import { Film } from './film.js';
@@ -42,6 +42,7 @@ const ctx = {
 
   apply(model, options) {
     this.model = model;
+    describeRoom();
     return this.view.setModel(model, options);
   },
 
@@ -50,10 +51,13 @@ const ctx = {
     const started = Date.now();
     const timer = setInterval(() => {
       const s = Math.round((Date.now() - started) / 1000);
-      if (s >= 3) ui.waiting(`Still waiting for the backend: ${path}, ${s} s`);
+      if (s >= 3) ui.waiting(`Still waiting for the backend: ${doing(path)}, ${s} s`);
     }, 500);
     try {
-      return await call(path, body);
+      const reply = await call(path, body);
+      // Another tab can reset the room under a story; nothing it says about the new one belongs here.
+      if (path === '/demo/hall' && document.body.dataset.mode !== 'explore' && otherRoom(reply)) throw new ApiError(409, 'The room was reset.');
+      return reply;
     } finally {
       clearInterval(timer);
       ui.waiting('');
@@ -65,24 +69,44 @@ const ctx = {
     return this.memo[key];
   },
 
-  /** Run something that talks to the backend; on failure say so and offer to try again. */
+  /** Run something that talks to the backend; on failure say so and offer to try again.
+   * Null means given up: by the viewer, or because they have moved on. */
   async attempt(run) {
+    const story = film.run;
     for (;;) {
       try {
         return (await run()) ?? true;
       } catch (error) {
         if (!(error instanceof ApiError)) console.error(error);
+        if (film.run !== story) return null;
         if (error.status === 401) {
           await signIn('The server did not accept that token.');
           continue;
         }
-        const choice = await ui.error(error.message, [
-          { label: 'Try again', value: 'retry' },
+        const reset = document.body.dataset.mode !== 'explore' && (await roomWasReset());
+        if (film.run !== story) return null;
+        const choice = await ui.error(reset ? 'The room was reset somewhere else, perhaps in another tab, so this story cannot go on.' : error.message, [
+          reset ? { label: 'Start over', value: 'over' } : { label: 'Try again', value: 'retry' },
           { label: 'Stop here and look around', value: 'stop' },
         ]);
+        if (film.run !== story || choice === null) return null;
+        if (choice === 'over') {
+          preparing = null;
+          runStory();
+          return null;
+        }
         if (choice === 'stop') return null;
       }
     }
+  },
+
+  /** Changes whenever the running story is left or restarted. */
+  story: () => film.run,
+
+  /** A write is in flight: nothing may restart or skip the scene under it. */
+  busy(on) {
+    film.acting = on;
+    ctx.onScene(film.index);
   },
 
   onScene(i) {
@@ -102,6 +126,7 @@ const ctx = {
   },
 
   showReport(report) {
+    ui.announce(`The erasure report is shown. Status: ${report.status}.`);
     ui.panel(
       ...ui.report(report, [
         { label: 'Check the chain', primary: true, run: checkChain },
@@ -112,6 +137,16 @@ const ctx = {
 };
 
 const film = new Film(ctx);
+
+const ids = (hall) => hall.people.map((p) => p.subject_id).join();
+const otherRoom = (hall) => !!ctx.hall && ids(hall) !== ids(ctx.hall);
+const roomWasReset = () => call('/demo/hall').then(otherRoom, () => false);
+
+/** In the 3D film the prints are pixels on a canvas, so their words are also kept here for screen readers. */
+function describeRoom() {
+  const shown = !flat && document.body.dataset.mode === 'film' ? ctx.model.items : [];
+  $('#room-text').replaceChildren(...shown.map((i) => h('li', {}, `${kindOf(i)}: ${i.state === 'washed' ? 'deleted' : i.state === 'sealed' ? 'ciphertext only' : i.shown || i.stored}`)));
+}
 
 // The agents' work for a fresh room, done while the title is up: the prints drop in as the backend
 // answers, and the film then plays from those same answers.
@@ -153,7 +188,10 @@ function makeView() {
   if (flat) ctx.view = new FlatView(host, clock, options);
   document.body.classList.toggle('is-flat', flat);
   $('#flat').textContent = flat ? '3D room' : 'Flat view';
-  ctx.view.canvas?.addEventListener('webglcontextlost', (event) => {
+  const view = ctx.view;
+  view.canvas?.addEventListener('webglcontextlost', (event) => {
+    // destroy() loses the context on purpose; only a view still in use falls back to flat.
+    if (ctx.view !== view) return;
     event.preventDefault();
     flat = true;
     makeView();
@@ -173,6 +211,7 @@ function mode(name) {
   $('#lower').hidden = name === 'title';
   $('#browse').hidden = name !== 'explore';
   if (name !== 'explore') ctx.view.explore(false);
+  describeRoom();
 }
 
 /** The room the story starts from: four registered people and nothing written about them yet. */
@@ -203,14 +242,17 @@ async function explore() {
   clock.paused = false;
   const hall = await ctx.attempt(() => ctx.api('/demo/hall'));
   if (hall) {
+    if (otherRoom(hall)) ctx.model = ctx.emptyModel();
     ctx.hall = hall;
     ctx.apply({ ...withHall(ctx.model, hall), target: null, safelight: false, hot: [], marks: [] });
   }
-  ui.caption('Look around.', ctx.view.controls ? 'Drag to turn, scroll to come closer, click a print to read it. Arrow keys move; + and − zoom.' : 'Choose a print to read it.');
+  ui.caption('Look around.', ctx.view.controls ? 'Drag to turn, scroll to come closer, click a print to read it. Arrow keys move, + and − zoom, 0 brings you back.' : 'Choose a print to read it.');
   ui.waiting('');
   $('#next').disabled = $('#pause').disabled = $('#replay').disabled = true;
   $('#skip').textContent = 'Explore';
   browse();
+  const at = document.activeElement;
+  if (!at || at === document.body || at.disabled || !at.getClientRects().length) $('#browse-box summary').focus({ preventScroll: true });
   await ctx.view.shot({ kind: 'overview' }, 1.6);
   if (document.body.dataset.mode === 'explore') ctx.view.explore(true);
 }
@@ -233,6 +275,7 @@ function browse() {
     const report = hall.reports[p.subject_id];
     const open = report ? openItems(report).length : 0;
     let arm = null;
+    let armedAt = 0;
     return h(
       'details',
       { open: false },
@@ -242,11 +285,14 @@ function browse() {
         h('button', {
           type: 'button',
           class: 'erase',
+          // A held Enter repeats the click: that is one press, not a confirmation.
+          onkeydown: (event) => event.repeat && event.preventDefault(),
           onclick: (event) => {
             const button = event.currentTarget;
             if (!arm) {
               button.textContent = `Press again to erase ${firstName(p.name)} for good`;
               button.classList.add('armed');
+              armedAt = performance.now();
               arm = setTimeout(() => {
                 arm = null;
                 button.textContent = `Erase ${firstName(p.name)}`;
@@ -254,6 +300,8 @@ function browse() {
               }, 5000);
               return;
             }
+            // The second half of a double-click is not a second decision either.
+            if (event.detail > 1 || performance.now() - armedAt < 700) return;
             clearTimeout(arm);
             eraseFromExplore(p.subject_id);
           },
@@ -280,8 +328,12 @@ function openReport(subject) {
   const decide = openItems(report).map((entry) => {
     const item = ctx.model.items.find((i) => i.id === entry.id);
     const send = async (decision) => {
+      for (const button of document.querySelectorAll('#panel .decide button')) button.disabled = true;
       const done = await ctx.attempt(() => ctx.api(`/erasures/${subject}/review`, { item_id: entry.id, decision }));
-      if (!done) return;
+      if (!done) {
+        for (const button of document.querySelectorAll('#panel .decide button')) button.disabled = false;
+        return;
+      }
       await explore();
       openReport(subject);
     };
@@ -362,7 +414,18 @@ $('#flat').addEventListener('click', () => {
 motion.addEventListener('change', makeView);
 addEventListener('resize', () => ui.onResize());
 addEventListener('keydown', (event) => {
-  if (event.target.closest('input, textarea') || event.ctrlKey || event.metaKey || event.altKey) return;
+  if (!$('#error').hidden) {
+    // Nothing behind the failure box takes keys; Tab stays inside it.
+    if (event.key === 'Escape') ui.settleError('stop');
+    else if (event.key === 'Tab') {
+      const buttons = [...document.querySelectorAll('#error button')];
+      const next = (buttons.indexOf(document.activeElement) + (event.shiftKey ? buttons.length - 1 : 1)) % buttons.length;
+      buttons[next].focus();
+      event.preventDefault();
+    }
+    return;
+  }
+  if (!$('#pair').hidden || event.target.closest('input, textarea') || event.ctrlKey || event.metaKey || event.altKey) return;
   if (event.key === 'Escape') {
     if (document.body.dataset.mode === 'explore') $('#panel .close')?.click();
     return;
@@ -374,11 +437,12 @@ addEventListener('keydown', (event) => {
       event.preventDefault();
       togglePause();
     }
-  } else if (document.body.dataset.mode === 'explore' && !event.target.closest('#panel, #browse')) {
+  } else if (document.body.dataset.mode === 'explore' && !event.target.closest('#panel, #browse-list')) {
     const moves = { ArrowLeft: [-0.6, 0], ArrowRight: [0.6, 0], ArrowUp: [0, 0.6], ArrowDown: [0, -0.6] };
     if (moves[event.key]) ctx.view.nudge(...moves[event.key]);
     else if (event.key === '+' || event.key === '=') ctx.view.nudge(0, 0, 0.88);
     else if (event.key === '-') ctx.view.nudge(0, 0, 1.14);
+    else if (event.key === '0') ctx.view.shot({ kind: 'overview' }, 0.8).then(() => ctx.view.explore(true));
     else return;
     event.preventDefault();
   }
@@ -386,7 +450,7 @@ addEventListener('keydown', (event) => {
 
 async function signIn(message) {
   clearToken();
-  setToken(await ui.askToken(message));
+  while (!setToken(await ui.askToken(message))) message = 'That is not a token: it has spaces or characters a token never has. Paste it again.';
 }
 
 async function boot() {
@@ -404,12 +468,14 @@ async function boot() {
     requestAnimationFrame(frame);
   };
   requestAnimationFrame(frame);
+  let why = 'This room shows live data from your local server, so it needs the API token.';
   try {
     await pairFromLink();
-  } catch {
-    // Used or wrong link: the form below says what to do.
+  } catch (error) {
+    // Used or wrong link: say which, in the server's words.
+    why = error.detail ? `The server says ${error.detail}.` : error.message;
   }
-  if (!hasToken()) await signIn('This room shows live data from your local server, so it needs the API token.');
+  if (!hasToken()) await signIn(why);
   const hall = await ctx.attempt(async () => {
     const found = await ctx.api('/demo/hall');
     return found.ready ? found : ctx.api('/demo/reset', {});
@@ -421,7 +487,7 @@ async function boot() {
   ctx.hall = hall;
   ctx.apply(withHall(ctx.emptyModel(), hall), { animate: true });
   $('#run').disabled = $('#look').disabled = false;
-  $('#title-note').textContent = `In the room now: ${hall.people.map((p) => p.name ?? 'one erased person').join(', ')}. All synthetic.`;
+  $('#title-note').textContent = `In the room now: ${hall.people.map((p) => p.name ?? 'one erased person').join(', ')}. All synthetic.${hall.llm === 'offline' ? ' No language model is connected: the agents follow fixed rules.' : ''}`;
   ui.onResize();
   ctx.view.shot({ kind: 'title' }, 4);
   if (fresh(hall) && (await prepare())) {

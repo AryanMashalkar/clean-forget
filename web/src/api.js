@@ -2,14 +2,38 @@
 const KEY = 'cf-token';
 
 export class ApiError extends Error {
-  constructor(status, message) {
+  constructor(status, message, detail) {
     super(message);
     this.status = status;
+    this.detail = detail;
   }
 }
 
-export const hasToken = () => !!sessionStorage.getItem(KEY);
-export const setToken = (t) => sessionStorage.setItem(KEY, t.trim());
+/** A token goes into a header, so only printable ASCII will do: a pasted smart quote never leaves the page. */
+export const validToken = (t) => /^[\x21-\x7e]+$/.test(t);
+export const hasToken = () => validToken(sessionStorage.getItem(KEY) ?? '');
+/** False, and nothing kept, for something that cannot be a token. */
+export const setToken = (t) => {
+  if (!validToken(t.trim())) return false;
+  sessionStorage.setItem(KEY, t.trim());
+  return true;
+};
+
+const DOING = [
+  [/^\/demo\/hall/, 'reading the room'],
+  [/^\/demo\/reset/, 'opening a fresh room'],
+  [/^\/demo\/probe/, 'searching for this person'],
+  [/^\/demo\/pair/, 'opening the link'],
+  [/^\/(conversations|memories|knowledge)/, 'writing the notes'],
+  [/^\/campaigns/, 'building the campaign'],
+  [/^\/erasures\/[^/]+\/review/, 'recording your decision'],
+  [/^\/erasures\/[^/]+$/, 'reading the report'],
+  [/^\/erasures/, 'erasing'],
+  [/^\/reports/, 'checking the report chain'],
+];
+/** A route, in the words a viewer would use. */
+export const doing = (path) => DOING.find(([route]) => route.test(path))?.[1] ?? 'talking to the server';
+const sentence = (s) => s[0].toUpperCase() + s.slice(1);
 export const clearToken = () => sessionStorage.removeItem(KEY);
 
 export async function call(path, body, { timeout = 120000, auth = true } = {}) {
@@ -25,13 +49,13 @@ export async function call(path, body, { timeout = 120000, auth = true } = {}) {
       signal: AbortSignal.timeout(timeout),
     });
   } catch (error) {
-    throw new ApiError(0, error.name === 'TimeoutError' ? `${path} did not answer in ${timeout / 1000}s` : `the server could not be reached (${path})`);
+    throw new ApiError(0, `${sentence(doing(path))} failed: ${error.name === 'TimeoutError' ? `no answer in ${timeout / 1000} s` : 'the server could not be reached'}.`);
   }
   const data = await response.json().catch(() => null);
   if (!response.ok || data === null) {
     const detail = data?.detail;
     const text = typeof detail === 'string' ? detail : detail ? JSON.stringify(detail) : 'the server sent no usable answer';
-    throw new ApiError(response.status, `${path} failed (HTTP ${response.status}): ${text}`);
+    throw new ApiError(response.status, `${sentence(doing(path))} failed (HTTP ${response.status}): ${text}`, text);
   }
   return data;
 }

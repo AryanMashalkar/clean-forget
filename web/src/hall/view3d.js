@@ -109,13 +109,24 @@ export class HallView {
     this.controls.enabled = false;
     this.controls.enableDamping = !reduced;
     this.controls.minDistance = 2.5;
-    this.controls.maxDistance = 46;
+    this.controls.maxDistance = 60;
     this.controls.maxPolarAngle = Math.PI * 0.56;
     this.controls.minPolarAngle = Math.PI * 0.22;
     this.controls.minAzimuthAngle = -0.9;
     this.controls.maxAzimuthAngle = 0.9;
     this.controls.screenSpacePanning = true;
-    this.controls.addEventListener('change', () => (this.dirty = true));
+    this.controls.addEventListener('change', () => {
+      this.dirty = true;
+      // Panning stops at the edge of the room, so that the prints can never be lost altogether.
+      const bounds = this.layout?.bounds;
+      if (!bounds) return;
+      const target = this.controls.target;
+      const back = target.clone().clamp(new THREE.Vector3(...bounds.min), new THREE.Vector3(...bounds.max)).sub(target);
+      if (back.lengthSq() > 1e-8) {
+        target.add(back);
+        this.camera.position.add(back);
+      }
+    });
 
     const ray = new THREE.Raycaster();
     let down = null;
@@ -480,55 +491,60 @@ export class HallView {
 
   // -- camera ---------------------------------------------------------------------------------
 
-  /** The box a shot has to hold, and the angle it is seen from. */
+  /** The points a shot has to hold, and the angle they are seen from. */
   framing(spec) {
-    const bounds = this.layout?.bounds ?? { min: [-7, 0, -3], max: [7, 9, 0] };
-    const box = new THREE.Box3(new THREE.Vector3(...bounds.min), new THREE.Vector3(...bounds.max));
+    const points = [];
+    const corners = (min, max) => {
+      for (const x of [min[0], max[0]]) for (const y of [min[1], max[1]]) for (const z of [min[2], max[2]]) points.push(new THREE.Vector3(x, y, z));
+    };
+    const print = ([x, y, z], head = 0.55, pad = 0) => corners([x - PRINT.w / 2 - pad, y - PRINT.h - pad, z], [x + PRINT.w / 2 + pad, y + head, z]);
+    const tag = (row) => corners([row.x - 1.3, row.y + 0.04, row.z], [row.x + 1.3, row.y + 0.57, row.z]);
     let direction = new THREE.Vector3(0, 0.12, 1);
     if (spec.kind === 'ids') {
-      const focus = new THREE.Box3();
+      direction = new THREE.Vector3(spec.side ?? 0.16, 0.1, 1);
       for (const id of spec.ids) {
         const home = this.layout?.prints.get(id);
-        if (!home) continue;
-        focus.expandByPoint(new THREE.Vector3(home[0] - PRINT.w / 2, home[1] - PRINT.h, home[2]));
-        focus.expandByPoint(new THREE.Vector3(home[0] + PRINT.w / 2, home[1] + 0.55, home[2]));
-      }
-      if (!focus.isEmpty()) {
-        box.copy(focus);
-        direction = new THREE.Vector3(spec.side ?? 0.16, 0.1, 1);
-        box.expandByVector(new THREE.Vector3(0.22, 0.1, 0));
+        if (home) print(home, 0.55, 0.1);
       }
     } else if (spec.kind === 'basin') {
       const half = Math.min(spec.count, this.portrait ? 3 : 7) * 0.85;
       const up = Math.floor((spec.count - 1) / (this.portrait ? 3 : 7));
-      box.min.set(-half, 0.05, TROUGH_Z - 0.3);
-      box.max.set(half, 2.4 + up * 1.45, TROUGH_Z + 1.2);
+      corners([-half, 0.05, TROUGH_Z - 0.3], [half, 2.4 + up * 1.45, TROUGH_Z + 1.2]);
       direction = new THREE.Vector3(0.05, 0.5, 1);
-    } else if (spec.kind === 'title') {
-      direction = new THREE.Vector3(-0.2, 0.08, 1);
     } else if (spec.kind === 'low') {
-      box.min.set(-4.5, 0, -1);
-      box.max.set(4.5, 5, 0);
+      corners([-4.5, 0, -1], [4.5, 5, 0]);
       direction = new THREE.Vector3(-0.55, -0.1, 1);
+    } else {
+      if (spec.kind === 'title') direction = new THREE.Vector3(-0.2, 0.08, 1);
+      for (const home of this.layout?.prints.values() ?? []) print(home);
+      for (const row of this.layout?.rows ?? []) if (row.tag) tag(row);
     }
-    return { box, direction: direction.normalize() };
+    if (!points.length) corners([-7, 0, -3], [7, 9, 0]);
+    return { points, direction: direction.normalize() };
   }
 
   shot(spec, seconds = 2.6) {
     this.spec = spec;
     this.controls.enabled = false;
-    const { box, direction } = this.framing(spec);
+    const { points, direction } = this.framing(spec);
     const w = this.host.clientWidth || 1;
     const h = this.host.clientHeight || 1;
     const insets = this.insets();
     this.framed = JSON.stringify(insets);
     const shot = ++this.shots;
     const freeW = Math.max(0.3, (w - insets.left - insets.right) / w);
-    const freeH = Math.max(0.3, (h - insets.top - insets.bottom) / h);
+    const freeH = Math.max(0.25, (h - insets.top - insets.bottom) / h);
     const tan = Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2));
-    const size = box.getSize(new THREE.Vector3());
-    const centre = box.getCenter(new THREE.Vector3());
-    const distance = Math.max(size.y / 2 / (tan * freeH), size.x / 2 / (tan * this.camera.aspect * freeW), 3) * 1.06 + size.z / 2;
+    const [tx, ty] = [tan * this.camera.aspect * freeW, tan * freeH];
+    // The nearest camera from which every point falls inside the part of the screen the overlays leave.
+    const right = new THREE.Vector3(0, 1, 0).cross(direction).normalize();
+    const up = direction.clone().cross(right);
+    const middle = new THREE.Box3().setFromPoints(points).getCenter(new THREE.Vector3());
+    const local = points.map((p) => p.clone().sub(middle)).map((p) => [p.dot(right), p.dot(up), p.dot(direction)]);
+    const span = (axis, t) => [Math.max(...local.map((p) => p[axis] + p[2] * t)), Math.min(...local.map((p) => p[axis] - p[2] * t))];
+    const [across, high] = [span(0, tx), span(1, ty)];
+    const distance = Math.max((across[0] - across[1]) / 2 / tx, (high[0] - high[1]) / 2 / ty, 3) * 1.04;
+    const centre = middle.addScaledVector(right, (across[0] + across[1]) / 2).addScaledVector(up, (high[0] + high[1]) / 2);
     const position = centre.clone().addScaledVector(direction, distance);
     position.y = Math.max(position.y, 0.8);
     const offset = new THREE.Vector2((insets.right - insets.left) / 2, (insets.bottom - insets.top) / 2);

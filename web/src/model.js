@@ -76,6 +76,58 @@ export function rawNameCount(model) {
 /** Everything a report still wants a person to look at. */
 export const openItems = (report) => [...report.needs_review, ...report.attack.suspected_copies, ...report.attack.weak].filter((e) => e.id);
 
+/** What keeps a report from being complete, one line each, in words. */
+export function unfinished(report) {
+  const { attack } = report;
+  const where = (list) => [...new Set(list.map((e) => e.where).filter(Boolean))].join(', ');
+  const at = (list) => (where(list) ? ` (in ${where(list)})` : '');
+  const stuck = report.not_deletable.filter((n) => !n.harmless);
+  const failed = (report.found ?? []).filter((f) => stateFor(f.action) === 'failed').length;
+  const missing = report.datapacks_missing ?? [];
+  return [
+    stuck.length && `${plural(stuck.length, 'thing')} could not be deleted: ${[...new Set(stuck.map((n) => n.what))].join('; ')}.`,
+    !stuck.length && failed && `${plural(failed, 'record')} could not be removed.`,
+    attack.recovered.length && `The attacker still found them: ${plural(attack.recovered.length, 'hit')}${at(attack.recovered)}.`,
+    attack.suspected_copies.length && `${plural(attack.suspected_copies.length, 'possible copy', 'possible copies')} of their words${at(attack.suspected_copies)}.`,
+    attack.weak.length && `${plural(attack.weak.length, 'faint trace')}${at(attack.weak)}.`,
+    report.needs_review.length && `${plural(report.needs_review.length, 'record')} waiting for a person.`,
+    missing.length && `${plural(missing.length, 'datapack')} Meko no longer has, so it was not checked.`,
+  ].filter(Boolean);
+}
+
+/** What the attacker agent did and what came of it. Its count takes in reads of stored records, not only searches. */
+export function attackSentence({ probes, recovered, suspected_copies: copies, weak }) {
+  const did = `The attacker agent ran ${plural(probes, 'check')}: searches for their name, phone and email, and reads of what is still stored.`;
+  const doubts = [copies.length && plural(copies.length, 'possible copy', 'possible copies'), weak.length && plural(weak.length, 'faint trace')].filter(Boolean).join(' and ');
+  if (recovered.length) return `${did} ${plural(recovered.length, 'hit')} still led to them.${doubts ? ` Also turned up: ${doubts}.` : ''}`;
+  return doubts ? `${did} Nothing named them outright, but ${doubts} turned up.` : `${did} None brought them back.`;
+}
+
+/** What the wash did, from the report. already: drafts whose key an earlier erasure had destroyed. */
+export function washStory(report, already = new Set()) {
+  const of = (state) => report.found.filter((f) => stateFor(f.action) === state);
+  const lessons = (action) => report.lessons.filter((l) => l.action === action);
+  const sealed = of('sealed').filter((f) => !already.has(f.id)).length;
+  const before = of('sealed').length - sealed;
+  const deleted = of('washed').length;
+  const failed = of('failed').length;
+  const [kept] = lessons('kept');
+  const rewritten = lessons('rewritten').length;
+  return [
+    `${plural(deleted, 'record')} deleted from Meko.`,
+    sealed && `${plural(sealed, 'draft')} could not be deleted there, so ${sealed === 1 ? 'its key was' : 'their keys were'} destroyed.`,
+    before && `${plural(before, 'draft')} had already lost ${before === 1 ? 'its key' : 'their keys'} in an earlier erasure.`,
+    kept && `A campaign lesson stays: ${kept.other_contributors} other people are in it, and it names no one.`,
+    ...lessons('deleted').map((l) =>
+      l.other_contributors < l.k
+        ? `A shared lesson is deleted too: without this person only ${l.other_contributors} stand behind it, fewer than the ${l.k} needed to keep it.`
+        : 'A shared lesson is deleted too: it could not be kept without this person’s part in it.',
+    ),
+    rewritten && `${plural(rewritten, 'lesson')} rewritten from other people’s notes.`,
+    failed && `${plural(failed, 'record')} could not be removed.`,
+  ].filter(Boolean).join(' ');
+}
+
 export const sum = (list, key) => list.reduce((total, entry) => total + entry[key], 0);
 
 export const shortId = (id) => id.replaceAll('-', '').slice(0, 6);

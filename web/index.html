@@ -24,7 +24,7 @@
         </div>
       </section>
       <div id="lower" hidden>
-        <div id="action"></div>
+        <div id="action" role="group" aria-labelledby="ask-quote" tabindex="-1"></div>
         <div id="caption" aria-live="polite"></div>
         <ol id="scenes" aria-label="Scenes"></ol>
       </div>
@@ -45,9 +45,10 @@
         <button type="button" id="sound" aria-pressed="false">Sound off</button>
         <button type="button" id="flat">Flat view</button>
       </nav>
+      <ul id="room-text" class="sr" aria-label="Prints in the room"></ul>
       <p id="waiting" role="status" hidden></p>
       <p id="announce" class="sr" aria-live="assertive"></p>
-      <div id="error" role="alertdialog" aria-label="Something failed" hidden></div>
+      <div id="error" role="alertdialog" aria-label="Something failed" aria-describedby="error-text" aria-modal="true" hidden></div>
       <form id="pair" hidden></form>
     </main>
     <script type="module" src="/src/main.js"></script>
