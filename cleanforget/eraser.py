@@ -519,14 +519,17 @@ class Eraser:
             if not entry:
                 raise ValueError("that item is not waiting for review in this report")
             datapack = entry["datapack"]
-            if decision == "delete":
-                self._remove(datapack, item)
+            derived = []
+            if decision == "delete":  # it was about them after all: so is whatever was made from it
+                derived = self._remove(subject, datapack, item)
             for entries in listed:
                 before = len(entries)
                 entries[:] = [e for e in entries if e.get("id") != item]
                 # Hits with no id are searches echoing records: they go with the last record.
                 if len(entries) < before and not any("id" in e for e in entries):
                     entries.clear()
+            waiting = {e.get("id") for e in report["needs_review"]}
+            report["needs_review"] += [d for d in derived if d["id"] not in waiting]
             report.setdefault("reviews", []).append(
                 {"datapack": datapack, "id": item, "decision": decision,
                  "at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
@@ -537,13 +540,33 @@ class Eraser:
             self._file_report(subject)
             return {**report, **sealed}
 
-    def _remove(self, datapack: str, item: str) -> None:
+    def _remove(self, subject: str, datapack: str, item: str) -> list[dict]:
+        """Delete a reviewed item. Artifacts made from it lose their keys; other things made from it
+        are returned, to be reviewed in their turn."""
         record = next((r for r in self.meko.records(datapack) if r.id == item), None)
         if record and not self.meko.delete(datapack, record, self.gw.thread(datapack, "eraser")):
             self.vault.destroy_artifact_keys(datapack, [item])
             if not self.vault.artifact_shredded(datapack, item):
                 raise ValueError("this cannot be deleted on its own: delete its datapack")
         self.db.run("UPDATE items SET deleted_at = now() WHERE datapack_id = %s AND meko_id = %s", (datapack, item))
+        # Recorded, so that it stays true of anything derived along this chain.
+        self.db.run(
+            "INSERT INTO item_subjects SELECT datapack_id, meko_id, %s FROM items WHERE datapack_id = %s "
+            "AND meko_id = %s ON CONFLICT DO NOTHING", (subject, datapack, item)
+        )
+        derived = []
+        for pack in self.db.datapacks():
+            ids = self.db.descendants_of(pack, subject)
+            self.vault.destroy_artifact_keys(pack, ids)
+            derived += [
+                {"datapack": pack, "store": r["kind"], "id": r["meko_id"],
+                 "why": "made from an item deleted at review"}
+                for r in self.db.all(
+                    "SELECT meko_id, kind FROM items WHERE datapack_id = %s AND meko_id = ANY(%s) "
+                    "AND deleted_at IS NULL AND kind <> 'artifact' AND NOT is_lesson", (pack, list(ids))
+                )
+            ]
+        return derived
 
     def _file_report(self, subject: str) -> None:
         """Keep a copy of the report in Meko, once."""

@@ -27,9 +27,11 @@ _OBFUSCATED_EMAIL = re.compile(r"[\w.+-]+\s*[\[(]\s*at\s*[\])]\s*[\w-]+", re.I)
 # "shop at example.com" is left alone.
 _DOT = r"(?:\s*[\[(]\s*dot\s*[\])]\s*|\s+dot\s+)"
 _TLD = r"(?:com|in|org|net|co|io|edu|gov)\b"
+# With a bare "at", not "in" or "co" alone: "look at the dot in the corner".
+_SPOKEN_TLD = rf"(?:(?:com|org|net|io|edu|gov)\b|(?:co|ac){_DOT}in\b)"
 _SPOKEN_EMAIL = re.compile(
     rf"(?<![\w.@+-])([\w+-]+(?:(?:\.|{_DOT})[\w+-]+)*)(?:"
-    rf"\s+at\s+([\w-]+(?:{_DOT}[\w-]+)*{_DOT}{_TLD})"
+    rf"\s+at\s+([\w-]+(?:{_DOT}[\w-]+)*?{_DOT}{_SPOKEN_TLD})"
     rf"|\s*[\[(]\s*at\s*[\])]\s*([\w-]+(?:(?:\.|{_DOT})[\w-]+)*(?:\.|{_DOT}){_TLD}))",
     re.I,
 )
@@ -147,9 +149,9 @@ def valid(kind: str, value: str) -> bool:
         return bool(EMAIL.fullmatch(text))
     if kind == "address":  # a house or flat number (not just a PIN code) and a word
         tokens = words(text)
-        return len(compact(text)) >= 6 and any(
-            0 < sum(c.isdigit() for c in w) <= 5 for w in tokens
-        ) and any(len(w) >= 2 and w.isalpha() or len(name_parts(w)) and not any(c.isdigit() for c in w) for w in tokens)
+        numbered = any(0 < sum(c.isdigit() for c in w) <= 5 for w in tokens)
+        worded = any(name_parts(w) and not any(c.isdigit() for c in w) for w in tokens)
+        return len(compact(text)) >= 6 and numbered and worded
     return kind == "id" and len(compact(text)) >= 6 and any(c.isdigit() for c in text)
 
 

@@ -17,7 +17,7 @@ Customer asks to be erased...
   conversation f833433f  deleted                found by lineage
   conversation b20fb4ab  deleted                found by lineage+token
   knowledge    b269b68c  deleted                found by lineage+token
-  artifact     f60f0879  shredded (encrypted)   found by lineage
+  artifact     f60f0879  shredded (encrypted)   found by lineage+token
   lesson 94efbb85: kept (3 other contributors, k=3)
   seen by copy          00942ff7 memory
   seen by copy          f60f0879 artifact
@@ -25,11 +25,17 @@ Customer asks to be erased...
   seen by segmentation  00942ff7 memory
 Attack: 72 probes, 0 recoveries, 0 suspected copies
   review 94efbb85 (promoted): reads much like erased text (similarity 0.555)
-Status: needs_review in 1.9s.
+Status: needs_review in 2.2s.
+
+Reviewer step (a person's job, scripted here; POST /erasures/{subject}/review):
+  94efbb85 reads: "Campaign learning: customers in this segment respond to morning, discount, email."
+  decision: keep, a campaign generality about no one person
+Status after review: complete.
 ```
 
-The last two lines are real: the semantic sweep errs toward review, and the demo's generic campaign lesson
-lands just over its 0.55 threshold, so a person has to look before the report can be `complete`.
+The review is real: the semantic sweep errs toward it, and the demo's generic campaign lesson lands just over
+its 0.55 threshold. A person reads it and keeps or deletes it; a new report saying which is added to the
+chain and the first one stays.
 
 ```mermaid
 flowchart LR
@@ -79,7 +85,7 @@ Meko build, we also found:
 | Left behind by ordinary deletes | What Clean Forget does |
 | --- | --- |
 | Promoted memories: no MCP tool deletes them | REST `DELETE /api/v1/promoted-memories/:id` |
-| Artifacts: there is no delete at all | Those tied to a person are stored encrypted under their key, which is then destroyed |
+| Artifacts: there is no delete at all | Each is stored encrypted under its own key in PostgreSQL; the key is destroyed when anyone in its lineage is erased |
 | `memory_history` keeps old values of deleted memories | Identifiers the gateway recognises are sent only as tokens, so history holds tokens |
 | Context Gaps keep the text of poor searches | Queries are tokenised; matching rows are deleted; the attack's own searches are not recorded |
 
@@ -143,7 +149,10 @@ Eraser ──────┘──> Attacker ──> searches, export, Context G
 
 1. **Gateway.** Names, phones, emails, addresses and ids of registered people become tokens such as
    `[s_1a2c9814ab25:phone]`, also with accents, a digit typed for a letter, a plural, `Rd` for `Road`, or an
-   email's mailbox name written alone. A single word of the name of someone not named in `subjects` becomes
+   email's mailbox name written alone (with or without its dots), or an email spelled out with "dot" and "at".
+   An address (which needs a house number) or an id (six characters with a digit) becomes a token only for a
+   declared person, or the only one named; in anyone else's note it is hidden as `[address]` or `[id]` and
+   noted for review. A single word of the name of someone not named in `subjects` becomes
    `[name]`. Text that still looks personal is refused without quoting it, as is anything shaped like a token
    that was never issued. Only five agent names are accepted.
 2. **Attribution fails closed.** A write names its `subjects`, its `parents`, or says `about_no_one`. One
@@ -151,12 +160,15 @@ Eraser ──────┘──> Attacker ──> searches, export, Context G
    and **no report is `complete` while it stands** (`POST /items/{id}/attribute` settles it).
 3. **Lineage.** Subjects are inherited through any number of generations, across datapacks.
 4. **Erasure.** Items tied to the person by lineage, token, the turn Meko extracted them from, or a phone,
-   email, address, id or full name (whole words) are deleted or shredded, over a full export of each
-   datapack. A single name word never deletes anything. Writes wait while an erasure runs. What was found is
-   journalled (ids and keyed hashes, no wording) before anything is deleted.
-5. **Semantic sweep.** Before deleting, Meko is searched (unrecorded) with the wording of the person's own
-   notes; anything reading much like it that isn't recorded as someone else's, and any such lesson, goes to
-   review.
+   email or full name (whole words) are deleted, over a full export of each datapack; artifacts lose their
+   key and count as shredded only then. **An address or id alone deletes nothing**: households and numbers
+   are shared, so such a record goes to review. A single name word never deletes anything either. Writes wait
+   while an erasure runs. What was found is journalled (ids and keyed hashes, no wording) before anything is
+   deleted.
+5. **Sweep.** Before deleting, Meko's memory and knowledge are searched (unrecorded) with the wording of the
+   person's own items, and conversations and artifacts, which those searches do not reach, are compared word
+   for word (60% of the content words). Anything close that isn't recorded as someone else's, and any such
+   lesson, goes to review.
 6. **Lessons.** Kept word for word only if never tagged or tokenised as theirs, holding none of their data
    and with `k` other contributors. Otherwise, with `k` contributors, derived again from the other people's
    source notes, never from the old wording; else deleted.
@@ -165,7 +177,8 @@ Eraser ──────┘──> Attacker ──> searches, export, Context G
 8. **Report.** `incomplete` if something identifying remains or cannot be deleted. `needs_review` for a
    possible copy or paraphrase, one word of their name, an undeclared write, a record lineage cannot account
    for, or a missing datapack. Otherwise `complete`, which means no more than the limitations in the report
-   say. Chained by SHA-256, stored in PostgreSQL and as a Meko artifact with no personal data. Publish the
+   say. `POST /erasures/{subject_id}/review` with `item_id` and `decision` (`keep` or `delete`) settles a
+   reviewed item; deleting one also shreds the artifacts made from it and lists its other children. Chained by SHA-256, stored in PostgreSQL and as a Meko artifact with no personal data. Publish the
    chain head elsewhere if it must resist a database admin.
 9. **Afterwards.** Their full name, phone, email, mailbox name, address and ids cannot be written back
    (`[erased]`). One word of the name is left alone (it is shared by too many people) and the item is listed
@@ -192,13 +205,14 @@ api -d '{"identifier":"9812345678"}' http://127.0.0.1:8099/erasures
 
 | Route | Purpose |
 | --- | --- |
-| `POST /subjects` | Register identifiers (name, phone of 8+ digits, email, address, id; `fresh_consent`); returns `subject_id` |
+| `POST /subjects` | Register identifiers (name, phone of 8+ digits, email, address with a house number, id of 6+ with a digit; `fresh_consent`); returns `subject_id` |
 | `POST /memories`, `/memories/{id}/promote`, `/memories/{id}/keep` | Remember (`subjects`, `parents`, `about_no_one`, `lesson`), promote, approve |
 | `GET /review`, `POST /items/{id}/attribute`, `GET /learnings` | What a person should look at |
 | `POST /conversations`, `/knowledge`, `/artifacts`; `GET /artifacts/{id}` | Other stores |
 | `POST /search` | Redacted `context_search`; hit ids can be used as `parents` |
 | `POST /campaigns` | Run segmentation and copy agents |
 | `POST /erasures` | By `subject_id` or exact `identifier` |
+| `POST /erasures/{subject_id}/review` | A person keeps or deletes an item the report sent to review |
 | `GET /erasures/{subject_id}`, `/reports/verify`, `/subjects/{id}/items`, `/metrics`, `/health` | Reports and state |
 | `DELETE /datapacks/{id}` | Drop a whole datapack and its lineage: the remedy when something cannot be deleted |
 
@@ -222,16 +236,22 @@ likely do worse.
   everything in that datapack.
 - A record written around the gateway, and every undeclared write, makes each later erasure `needs_review`
   until it is removed or attributed. In a busy team that is a real queue to work through.
-- The sweep's threshold (0.55 cosine) was chosen on a handful of examples; expect both false alarms and
-  misses. It searches memory and knowledge, not conversations or artifacts, and roughly doubled the time per
-  erasure in the benchmark.
+- The sweep's thresholds (0.55 cosine; 60% shared words) were chosen on a handful of examples; expect both
+  false alarms and misses. For conversations and artifacts it is word overlap only, so a paraphrase in other
+  words passes. An erasure takes about 6 seconds in the benchmark.
+- Two customers with the same full name cannot be told apart in text that nobody scoped: a record written
+  around the gateway, or before registration, that names one is deleted when the other is erased.
+- A record holding a shared address or id keeps the erased person's report at `needs_review` until a person
+  settles it, and keeping it means that value stays readable there.
+- The reviewer is not identified: whoever holds the API token can keep or delete a reviewed item.
 - A memory marked as extracted by someone holding the Meko token is believed, and adopted into lineage.
 - The exposure list holds only reads through the gateway and Meko's memory searches (90 days).
 - After erasure, a single word of their name can be written again; it is listed, not hidden.
 - The suppression list is pseudonymous data. With its key, phone numbers can be brute-forced, and
   `POST /subjects` tells an API user that a phone or email was erased. `CF_SUPPRESSION=off` avoids both,
   and then erased identifiers can be written again.
-- An item about two people goes when either is erased, and a multi-person artifact becomes unreadable.
+- An item about two people goes when either is erased, and so does a multi-person artifact. Artifacts written
+  before per-artifact keys (an earlier version's database) cannot be opened or called shredded.
 - While a person is registered, words of their name are hidden even where they are ordinary words ("rose").
   Words of a single letter are never matched; two-letter ones are.
 - A lesson that holds something about one person but no name, token or copied wording, and was never

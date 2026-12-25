@@ -217,3 +217,36 @@ def test_name_run_into_a_number(app, dp):
     sid = person(app, "Siobhan O'Brien-Nair")
     with pytest.raises(LeakError):
         app.gateway.remember(dp, "research", "SiobhanOBrienNair99 left a comment", (sid,))
+
+
+def test_deleting_at_review_takes_what_was_made_from_it(app, dp):
+    """An undeclared note with a draft made from it, judged at review to be about them."""
+    a = person(app, "Asha Verma")
+    note = app.gateway.remember(dp, "research", "Gatefour has dialysis on Tuesdays")
+    art = app.gateway.add_artifact(dp, "copy", "Plan: dialysis on Tuesdays", parents=(note,))
+    child = app.gateway.remember(dp, "copy", "Call gatefour on Wednesdays", parents=(note,))
+    assert app.eraser.erase(a)["status"] == "needs_review"
+    report = app.eraser.resolve(a, note, "delete")
+    unreadable(app, dp, art)
+    assert report["status"] == "needs_review" and [r["id"] for r in report["needs_review"]] == [child]
+    assert app.eraser.resolve(a, child, "delete")["status"] == "complete"
+    assert not {note, child} & set(held(app, dp))
+
+
+def test_cross_datapack_chain_and_shared_address(app, dp):
+    a = person(app, "Asha Verma", address="14 Lake View Road")
+    b = person(app, "Rohan Verma", address="14 Lake View Road")
+    brand = app.datapack("brand")
+    mine = app.gateway.remember(dp, "research", "Asha Verma of 14 Lake View Road likes mornings", (a,))
+    talk = app.gateway.converse(dp, "copy", [{"input": "plan", "output": "morning"}], parents=(mine,))
+    art = app.gateway.add_artifact(brand, "copy", "Morning leaflet", parents=(talk,))
+    theirs = app.gateway.remember(dp, "research", "Deliver to 14 Lake View Road", (b,))
+    report = app.eraser.erase(a)
+    unreadable(app, brand, art)
+    assert action(report, art) == "shredded (encrypted)"
+    assert theirs in held(app, dp) and mine not in held(app, dp)
+
+
+def test_plain_sentences_are_not_emails(app):
+    for text in ("Look at the dot in the corner", "Shop at example.com today"):
+        assert app.gateway.redact(text)[0] == text
