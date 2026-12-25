@@ -41,7 +41,7 @@ CREATE TABLE IF NOT EXISTS item_parents (
 );
 CREATE TABLE IF NOT EXISTS reports (
   seq        bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-  subject_id text NOT NULL UNIQUE REFERENCES subjects(id),
+  subject_id text NOT NULL REFERENCES subjects(id),
   body       text NOT NULL,               -- canonical JSON, the bytes that are hashed
   prev_hash  text NOT NULL,
   hash       text NOT NULL
@@ -86,3 +86,13 @@ CREATE TABLE IF NOT EXISTS consents (
   subject_id text PRIMARY KEY REFERENCES subjects(id),
   at         timestamptz NOT NULL DEFAULT now()
 );
+-- One data key per artifact (Meko cannot delete artifacts). Destroyed, set to NULL, when anyone in the
+-- artifact's lineage at erasure time is erased. Only that makes it "shredded".
+CREATE TABLE IF NOT EXISTS artifact_keys (
+  datapack_id text NOT NULL,
+  meko_id     text NOT NULL,
+  wrapped_key bytea,
+  PRIMARY KEY (datapack_id, meko_id)
+);
+-- A reviewed report is appended, not rewritten.
+ALTER TABLE reports DROP CONSTRAINT IF EXISTS reports_subject_id_key;

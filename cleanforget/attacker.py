@@ -21,23 +21,28 @@ def record_shingles(record: Record) -> set[tuple[str, ...]]:
 
 
 def attack(
-    meko: Meko, datapacks: list[str], identifiers, subject: str, fingerprints=frozenset(), digest=None, reports=frozenset()
+    meko: Meko, datapacks: list[str], identifiers, subject: str, fingerprints=frozenset(), digest=None, reports=frozenset(),
+    read=None,
 ) -> dict:
     """identifiers: the erased person's (kind, value) pairs, held in memory only for this run.
 
     fingerprints: digest(shingle) of erased text. reports: SHA-256 of our own report artifacts, which
-    name the erased pseudonym on purpose and are the only thing exempt.
+    name the erased pseudonym on purpose and are the only thing exempt. read(datapack) gives the records as
+    a reader gets them (artifacts with a live key opened). An address or id alone is only "weak": others
+    share them.
     """
     hits, weak, copies, probes = [], [], [], 0
 
-    def inspect(where: str, strings: list[str], raw: str) -> None:
+    def inspect(where: str, strings: list[str], raw: str, **at) -> None:
         found = {pii.strength(s, identifiers) for s in strings}
         if "strong" in found:
             hits.append({"where": where, "what": "identifier"})
         elif subject in raw:
             hits.append({"where": where, "what": "subject token"})
+        elif "soft" in found:
+            weak.append({"where": where, "what": "address or id", **at})
         elif "weak" in found:
-            weak.append({"where": where, "what": "one word of the name"})
+            weak.append({"where": where, "what": "one word of the name", **at})
 
     def copied(strings: list[str]) -> bool:
         return any(digest(s) in fingerprints for text in strings for s in shingles(text)) if fingerprints else False
@@ -62,15 +67,15 @@ def attack(
                 inspect(tool, strings, str(found))
                 if copied(strings):
                     copies.append({"where": tool})
-        records = meko.records(datapack)
+        records = (read or meko.records)(datapack)
         ours = {r.id for r in records if r.sha256 in reports}
         for record in records:
             if record.id in ours:
                 continue
             probes += 1
-            inspect(record.store, record.human, record.text)
+            inspect(record.store, record.human, record.text, id=record.id, datapack=datapack)
             if copied(record.human):
-                copies.append({"where": record.store, "id": record.id})
+                copies.append({"where": record.store, "id": record.id, "datapack": datapack})
         # Every file of the export, for what no record shows (history, the call log).
         for name, data in meko.export(datapack).items():
             if name == "datapack.json" or name.rsplit("/", 1)[-1].split(".")[0] in reports:
@@ -78,7 +83,10 @@ def attack(
             probes += 1
             for line in data.decode(errors="replace").splitlines():
                 line = re.sub(r'"embedding":\[[^\]]*\]', "", line)
-                if pii.strength(line, identifiers) == "strong":
+                found = pii.strength(line, identifiers)
+                if found == "soft" and subject not in line:
+                    weak.append({"where": "export:" + name.split("/")[0], "what": "address or id"})
+                if found == "strong":
                     hits.append({"where": "export:" + name.split("/")[0], "what": "identifier"})
                 elif subject in line:
                     hits.append({"where": "export:" + name.split("/")[0], "what": "subject token"})

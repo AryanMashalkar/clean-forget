@@ -140,7 +140,7 @@ def test_copy_without_name_or_lineage_is_flagged(app, world):
     stray = app.gateway.remember(customer, "copy", secret)
     report = app.eraser.erase(sid)
     assert report["status"] == "needs_review"
-    assert {"id": stray, "where": "memory"} in report["attack"]["suspected_copies"]
+    assert any(c.get("id") == stray for c in report["attack"]["suspected_copies"])
 
 
 def test_failed_erasure_can_be_retried(app, world, monkeypatch):

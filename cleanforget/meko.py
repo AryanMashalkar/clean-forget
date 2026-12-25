@@ -3,6 +3,7 @@
 import base64
 import io
 import json
+import re
 import time
 import zipfile
 from dataclasses import dataclass
@@ -138,7 +139,7 @@ class Meko:
         def add(store, record_id, row, body="", sha256=""):
             raw = json.dumps(row, ensure_ascii=False) + ("\n" + body if body else "")
             # Ciphertext holds no wording, and its letters must not be matched as words.
-            human = [] if body.startswith("CFENC1:") else human_strings(row) + ([body] if body else [])
+            human = [] if re.fullmatch(r"CFENC1:[A-Za-z0-9+/=]+", body) else human_strings(row) + ([body] if body else [])
             out.append(Record(store, record_id, raw, human, row.get("agent_id") or "", sha256))
 
         for store, name in (("memory", "memories.jsonl"), ("promoted", "collective_memories.jsonl")):

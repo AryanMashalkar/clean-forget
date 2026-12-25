@@ -7,12 +7,13 @@ import base64
 import functools
 import tempfile
 import uuid
+from dataclasses import replace
 from pathlib import Path
 
 from . import pii
 from .db import DB
 from .meko import Meko, MekoError, MekoGone
-from .vault import Vault
+from .vault import Shredded, Vault
 
 ARTIFACT_MAGIC = "CFENC1:"
 AGENTS = ("research", "segmentation", "copy", "eraser", "attacker")
@@ -79,18 +80,21 @@ class Gateway:
                         (child["datapack_id"], child["meko_id"], subject),
                     )
             with self.db.connect() as conn:
-                for table in ("flags", "unattributed", "reads", "weak_mentions", "item_parents", "item_subjects", "items"):
+                for table in ("artifact_keys", "flags", "unattributed", "reads", "weak_mentions", "item_parents", "item_subjects", "items"):
                     conn.execute(f"DELETE FROM {table} WHERE datapack_id = %s", (datapack,))
                 conn.execute("DELETE FROM datapacks WHERE id = %s", (datapack,))
             self._threads = {k: v for k, v in self._threads.items() if k[0] != datapack}
 
     # -- redaction ------------------------------------------------------------------------------
 
-    def redact(self, text: str, scope: tuple[str, ...] = (), live=None) -> tuple[str, set[str], set[str]]:
+    def redact(self, text: str, scope: tuple[str, ...] = (), live=None, claim=None) -> tuple[str, set[str], set[str]]:
         """Return (safe text, subjects it is about, subjects it only may be about).
 
         scope names the subjects being discussed. A single word of the name of someone outside it is
         hidden as "[name]" and only noted: it may be another person, or an ordinary word.
+        claim names who an address or id in the text may be attributed to (by default: scope, else whoever
+        is named by name, phone or email, else anyone). Anyone else's is hidden as "[address]" or "[id]"
+        and only noted: addresses and short numbers are shared, so a match alone is no proof.
         """
         live = self.vault.live() if live is None else live
         text = pii.normalize(text)
@@ -100,12 +104,19 @@ class Gateway:
         rest = pii.TOKEN.sub(lambda m: " " if (m[1], m[0][1:-1].split(":")[1]) in issued else m[0], text)
         if pii.TOKEN_LIKE.search(rest):
             raise LeakError("refused: holds something shaped like a token that was never issued")
+        claim = claim if claim is not None else (set(scope) or pii.named(text, live) or None)
+        weak: set[str] = set()
         order = {"email": 0, "phone": 1, "address": 2, "id": 3, "name": 4}
         # Subjects in scope win when two people share a value; longer values go first.
         for subject, kind, value in sorted(live, key=lambda r: (order[r[1]], -len(r[2]), r[0] not in scope)):
             if kind == "name" and len(pii.words(value)) < 2:
                 continue  # one word only: treated as a part below
             owners = {s for s, k, v in live if k == kind and pii.compact(v) == pii.compact(value)}
+            if kind in pii.SOFT and claim is not None and subject not in claim:
+                if not owners & claim:
+                    text, count = pii.replace(pii.matcher(kind, value), f"[{kind}]", text)
+                    weak |= owners if count else set()
+                continue
             replaced, count = pii.replace(pii.matcher(kind, value), f"[{subject}:{kind}]", text)
             if count and len(owners) > 1 and subject not in scope:
                 if not owners & set(scope):
@@ -117,7 +128,6 @@ class Gateway:
             if kind == "name":
                 for part in pii.name_parts(value):
                     parts.setdefault(part.casefold(), set()).add(subject)
-        weak: set[str] = set()
         for part, owners in sorted(parts.items(), key=lambda p: -len(p[0])):
             named = owners & set(scope)
             replaced, count = pii.replace(
@@ -166,8 +176,11 @@ class Gateway:
         nobody said whom it is about (no subject named or recognised, no parent, no "about no one")."""
         self._require_parents(datapack, parents)
         live, found, weak, safe = self.vault.live(), set(subjects), set(), []
+        claim = set(subjects) | self._inherited(parents)
+        if not claim and not about_no_one:  # nobody declared: whoever is named, else anyone
+            claim = set().union(*(pii.named(pii.normalize(t), live) for t in texts)) or None
         for text in texts:
-            clean, mentioned, maybe = self.redact(text, tuple(subjects), live)
+            clean, mentioned, maybe = self.redact(text, tuple(subjects), live, claim)
             safe.append(clean)
             found |= mentioned
             weak |= maybe
@@ -258,18 +271,18 @@ class Gateway:
 
     @_locked
     def add_artifact(self, datapack, agent, text, subjects=(), parents=(), about_no_one=False) -> str:
-        """Meko cannot delete artifacts, so one about people is stored encrypted under their keys."""
+        """Meko cannot delete artifacts, so each is stored encrypted under its own key, kept in Postgres.
+        Whoever it turns out to be about, erasing them destroys that key."""
         (safe,), about = self._prepare(datapack, [text], subjects, parents, about_no_one)
-        # Linked directly to everyone it is encrypted for, which is what read_artifact looks up.
-        found = about["subjects"] = about["subjects"] | self._inherited(parents)
-        data = safe.encode()
-        if found:
-            # Who it is about stays in Postgres, so Meko holds no pseudonym in the clear.
-            data = ARTIFACT_MAGIC.encode() + base64.b64encode(self.vault.encrypt_for(list(found), data))
+        cipher, wrapped = self.vault.seal_artifact(datapack, safe.encode())
         reply = self.meko.call(
             "artifact_put", datapack_id=datapack, agent_id=agent, conversation_id=self.thread(datapack, agent),
             filename=f"artifact-{uuid.uuid4().hex}.txt", content_type="text/plain",
-            content_base64=base64.b64encode(data).decode(),
+            content_base64=base64.b64encode(ARTIFACT_MAGIC.encode() + base64.b64encode(cipher)).decode(),
+        )
+        self.db.run(
+            "INSERT INTO artifact_keys VALUES (%s, %s, %s) ON CONFLICT DO NOTHING",
+            (datapack, reply["artifact_id"], wrapped),
         )
         self.db.add_item(
             datapack, reply["artifact_id"], "artifact", agent, content_hash=reply["content_hash"], **about
@@ -284,11 +297,23 @@ class Gateway:
         self._seen(datapack, agent, artifact_id)
         if not data.startswith(ARTIFACT_MAGIC.encode()):
             return data.decode()
-        subjects = self.db.all(
-            "SELECT subject_id FROM item_subjects WHERE datapack_id = %s AND meko_id = %s", (datapack, artifact_id)
-        )
         body = base64.b64decode(data[len(ARTIFACT_MAGIC):])
-        return self.vault.decrypt_for([r["subject_id"] for r in subjects], body).decode()
+        return self.vault.open_artifact(datapack, artifact_id, body).decode()
+
+    def records(self, datapack: str) -> list:
+        """Meko's records, with every artifact whose key still exists opened: what a reader can get."""
+        out = []
+        for record in self.meko.records(datapack):
+            head, _, body = record.text.partition("\n")
+            if record.store == "artifact" and body.startswith(ARTIFACT_MAGIC):
+                try:
+                    cipher = base64.b64decode(body[len(ARTIFACT_MAGIC):])
+                    plain = self.vault.open_artifact(datapack, record.id, cipher).decode()
+                    record = replace(record, text=f"{head}\n{plain}", human=[*record.human, plain])
+                except (Shredded, ValueError):
+                    pass
+            out.append(record)
+        return out
 
     @_locked
     def attribute(self, datapack, agent, meko_id, subjects=(), about_no_one=False) -> None:

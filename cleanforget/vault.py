@@ -68,7 +68,7 @@ class Vault:
         if not identifiers or any(k not in pii.KINDS or not pii.valid(k, v) for k, v in identifiers):
             raise ValueError(
                 "identifiers need a known kind and a usable value: a name with a word of two letters, "
-                "a phone of 8+ digits, a real email, an address of 6+ or an id of 4+ characters"
+                "a phone of 8+ digits, a real email, an address with a house number, or an id of 6+ characters with a digit"
             )
         # One registration at a time, so that the duplicate check and the insert cannot interleave.
         with self.db.lock(), self.db.connect() as guard:
@@ -160,7 +160,7 @@ class Vault:
         # copies until they rotate; the erasure report says so.
         with self.db.connect() as conn:
             conn.autocommit = True
-            conn.execute("VACUUM subjects, identifiers")
+            conn.execute("VACUUM subjects, identifiers, artifact_keys")
 
     def suppress_text(self, text: str) -> str:
         """Replace erased identifiers that someone tries to write or search again."""
@@ -192,18 +192,35 @@ class Vault:
         banned = {bytes(r["mac"]) for r in self.db.all("SELECT mac FROM erased_words")}
         return any(self._mac("name", w) in banned for w in pii.words(pii.TOKEN.sub(" ", text))) if banned else False
 
-    # -- envelopes ------------------------------------------------------------------------------
+    # -- artifacts ------------------------------------------------------------------------------
 
-    def encrypt_for(self, subjects: list[str], data: bytes) -> bytes:
-        """Wrap data under every subject's key in turn: destroying any one makes it unreadable."""
-        for subject in sorted(subjects):
-            data = _seal(self.key(subject), data, subject)
-        return data
+    def seal_artifact(self, datapack: str, data: bytes) -> tuple[bytes, bytes]:
+        """(ciphertext, wrapped key): every artifact gets its own data key."""
+        key = AESGCM.generate_key(256)
+        return _seal(key, data, datapack), _seal(self._master, key, "artifact:" + datapack)
 
-    def decrypt_for(self, subjects: list[str], blob: bytes) -> bytes:
+    def open_artifact(self, datapack: str, artifact: str, blob: bytes) -> bytes:
+        row = self.db.one(
+            "SELECT wrapped_key FROM artifact_keys WHERE datapack_id = %s AND meko_id = %s", (datapack, artifact)
+        )
+        if not row or row["wrapped_key"] is None:
+            raise Shredded("this artifact's key is gone")
         try:
-            for subject in sorted(subjects, reverse=True):
-                blob = _open(self.key(subject), blob, subject)
+            key = _open(self._master, bytes(row["wrapped_key"]), "artifact:" + datapack)
+            return _open(key, blob, datapack)
         except InvalidTag:
             raise Shredded("wrong key") from None
-        return blob
+
+    def destroy_artifact_keys(self, datapack: str, artifacts) -> None:
+        self.db.run(
+            "UPDATE artifact_keys SET wrapped_key = NULL WHERE datapack_id = %s AND meko_id = ANY(%s)",
+            (datapack, list(artifacts)),
+        )
+
+    def artifact_shredded(self, datapack: str, artifact: str) -> bool:
+        """True only if we sealed it and its key is destroyed."""
+        row = self.db.one(
+            "SELECT wrapped_key IS NULL AS gone FROM artifact_keys WHERE datapack_id = %s AND meko_id = %s",
+            (datapack, artifact),
+        )
+        return bool(row and row["gone"])

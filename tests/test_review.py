@@ -508,7 +508,11 @@ def test_other_spellings_do_not_survive(app, dp, identifier, text):
     )["results"][0]["id"]
     assert app.gateway.redact(text)[1] == {sid}
     report = app.eraser.erase(sid)
-    assert item not in held(app, dp) and report["attack"]["recovered"] == []
+    if identifier[0] == "address":  # an address is shared: alone, it sends a record to a person
+        assert item in {r["id"] for r in report["needs_review"]} and report["status"] == "needs_review"
+    else:
+        assert item not in held(app, dp)
+    assert report["attack"]["recovered"] == []
 
 
 def test_plural_and_misspelt_single_words_go_to_review_not_to_deletion(app, dp):

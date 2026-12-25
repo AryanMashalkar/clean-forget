@@ -15,12 +15,24 @@ _TOKEN = rf"\[s_[0-9a-f]{{12}}:(?:{'|'.join(KINDS)})\]"
 TOKEN = re.compile(rf"\[(s_[0-9a-f]{{12}}):(?:{'|'.join(KINDS)})\]")
 # Anything that is left looking like a token after the issued ones are taken out is a forgery.
 TOKEN_LIKE = re.compile(r"\[\s*s_[0-9a-f]", re.I)
-_PROTECTED = re.compile(rf"({_TOKEN}|\[name\]|\[erased\])")
+_PROTECTED = re.compile(rf"({_TOKEN}|\[name\]|\[address\]|\[id\]|\[erased\])")
+# Kinds that others share (a household, a year, an amount): a match alone does not say whose record it is.
+SOFT = ("address", "id")
 # Python's \w leaves out combining marks, which would shatter Hindi (and most Indic) words.
 _MARKS = "".join(c for c in map(chr, range(sys.maxunicode + 1)) if unicodedata.category(c)[0] == "M")
 WORD = rf"(?:[^\W_]|[{_MARKS}])"
 EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 _OBFUSCATED_EMAIL = re.compile(r"[\w.+-]+\s*[\[(]\s*at\s*[\])]\s*[\w-]+", re.I)
+# "meena dot s84 at example dot com" and "a.b (at) x.com". A bare "at" needs spelled-out dots, so that
+# "shop at example.com" is left alone.
+_DOT = r"(?:\s*[\[(]\s*dot\s*[\])]\s*|\s+dot\s+)"
+_TLD = r"(?:com|in|org|net|co|io|edu|gov)\b"
+_SPOKEN_EMAIL = re.compile(
+    rf"(?<![\w.@+-])([\w+-]+(?:(?:\.|{_DOT})[\w+-]+)*)(?:"
+    rf"\s+at\s+([\w-]+(?:{_DOT}[\w-]+)*{_DOT}{_TLD})"
+    rf"|\s*[\[(]\s*at\s*[\])]\s*([\w-]+(?:(?:\.|{_DOT})[\w-]+)*(?:\.|{_DOT}){_TLD}))",
+    re.I,
+)
 # "P r i y a" or "P.r.i.y.a": single letters kept apart to dodge matching.
 _SPACED = re.compile(r"(?<![^\W_])(?:[^\W\d_][\s.\-_*]+){2,}[^\W\d_](?![^\W_])")
 _DATE = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
@@ -78,6 +90,8 @@ def normalize(text: str) -> str:
     text = "".join(
         str(unicodedata.decimal(c)) if c.isdecimal() else c for c in text if unicodedata.category(c) != "Cf"
     )
+    dots = functools.partial(re.sub, _DOT, ".", flags=re.I)
+    text = _SPOKEN_EMAIL.sub(lambda m: f"{dots(m[1])}@{dots(m[2] or m[3])}", text)
     # Only fold words that mix scripts, so that real Cyrillic or Greek text is left alone.
     return re.sub(
         r"\w+", lambda m: m[0].translate(_CONFUSABLES) if re.search("[A-Za-z]", m[0]) else m[0], text
@@ -131,7 +145,12 @@ def valid(kind: str, value: str) -> bool:
         return bool(re.fullmatch(r"\+?[\d\s\-.()]+", text)) and len(re.sub(r"\D", "", text)) >= 8
     if kind == "email":
         return bool(EMAIL.fullmatch(text))
-    return kind in KINDS and len(compact(text)) >= (6 if kind == "address" else 4)
+    if kind == "address":  # a house or flat number (not just a PIN code) and a word
+        tokens = words(text)
+        return len(compact(text)) >= 6 and any(
+            0 < sum(c.isdigit() for c in w) <= 5 for w in tokens
+        ) and any(len(w) >= 2 and w.isalpha() or len(name_parts(w)) and not any(c.isdigit() for c in w) for w in tokens)
+    return kind == "id" and len(compact(text)) >= 6 and any(c.isdigit() for c in text)
 
 
 def matcher(kind: str, value: str) -> re.Pattern:
@@ -141,8 +160,13 @@ def matcher(kind: str, value: str) -> re.Pattern:
         body, value = rf"(?<!\d)(?:(?:\+\s*)?91[\s\-.]*|0)?{digits}(?!\d)", phone_digits(value)
     elif kind == "email":
         body = re.escape(normalize(value))
-        if handle(value):
-            body += rf"|(?<![\w.+-]){re.escape(handle(value))}(?![\w@+-]|\.\w)"
+        local = handle(value)
+        if local:
+            # Also with the dots dropped. A handle with a digit may be spaced out ("Meena S84"); a name-like
+            # one may not, or every namesake written "John Smith" would be this mailbox.
+            gap = r"[\s._\-]*" if any(c.isdigit() for c in local) else r"[._\-]?"
+            parts = gap.join(re.findall(r"[^\W\d_]+|\d+", local))
+            body += rf"|(?<![\w.+-])(?:{re.escape(local)}|{parts})(?![\w@+-]|\.\w)"
     else:
         spell = re.escape if kind == "id" else functools.partial(_variants, address=kind == "address")
         inner = rf"(?:(?!{WORD})[\s\S])*".join(map(spell, words(value)))
@@ -161,19 +185,29 @@ def replace(pattern: re.Pattern, replacement: str, text: str) -> tuple[str, int]
     return "".join(chunks), total
 
 
+def named(text: str, live) -> set[str]:
+    """Subjects whose phone, email or full name is in the text."""
+    return {
+        s for s, k, v in live
+        if k not in SOFT and (k != "name" or len(words(v)) >= 2) and matcher(k, v).search(text)
+    }
+
+
 def strength(text: str, identifiers: list[tuple[str, str]]) -> str | None:
-    """"strong": a phone, email, address, id or full name. "weak": only one word of a name,
+    """"strong": a phone, email or full name. "soft": only an address or id, which others may share. "weak": only one word of a name,
     which may as well be another person or an ordinary word ("rose")."""
     text = _PROTECTED.sub(" ", normalize(text))
     found = None
     for kind, value in identifiers:
         hit = bool(matcher(kind, value).search(text)) or _disguised(text, kind, value)
         if kind == "name" and len(words(value)) < 2:
-            found = "weak" if hit else found
+            found = found or ("weak" if hit else None)
+        elif hit and kind in SOFT:
+            found = "soft"
         elif hit:
             return "strong"
         if kind == "name" and any(matcher("part", p).search(text) for p in name_parts(value)):
-            found = "weak"
+            found = found or "weak"
     return found
 
 
@@ -183,6 +217,9 @@ def _disguised(text: str, kind: str, value: str) -> bool:
         digits = phone_digits(value)
         return any(holds(text, prefix + digits) for prefix in ("", "0", "91"))
     needle = compact(unaccent(value))
+    if kind == "name" and len(words(value)) > 1 and len(needle) >= 8:  # "PriyaSharma99"
+        if any(re.fullmatch(re.escape(needle) + r"\d{1,4}", compact(w)) for w in words(unaccent(text))):
+            return True
     return len(needle) >= 6 and holds(unaccent(text), needle)
 
 

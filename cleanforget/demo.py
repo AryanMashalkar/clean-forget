@@ -1,5 +1,6 @@
 """End-to-end demo on synthetic customers: campaign, erasure request, attack, report."""
 
+import json
 import random
 import secrets
 
@@ -60,6 +61,18 @@ def main() -> None:
     for item in report["needs_review"]:
         print(f"  review {item['id'][:8]} ({item['store']}): {item['why']}")
     print(f"Status: {report['status']} in {report['duration_seconds']}s. Report hash {report['hash'][:16]}...")
+    lessons = {r["meko_id"] for r in app.db.all("SELECT meko_id FROM items WHERE is_lesson")}
+    if report["needs_review"]:
+        print("\nReviewer step (a person's job, scripted here; POST /erasures/{subject}/review):")
+    for item in report["needs_review"]:
+        if item["id"] not in lessons:
+            print(f"  {item['id'][:8]} is left for a person")
+            continue
+        # Read from the export: Meko has no get-by-id for a promoted memory.
+        text = next(json.loads(r.text)["text"] for r in app.gateway.records(item["datapack"]) if r.id == item["id"])
+        print(f'  {item["id"][:8]} reads: "{text}"\n  decision: keep, a campaign generality about no one person')
+        report = app.eraser.resolve(sid, item["id"], "keep")
+        print(f"Status after review: {report['status']}. New report hash {report['hash'][:16]}...")
     print("Reveal of their token now:", app.gateway.reveal(f"Call [{sid}:name]"))
     print("Hash chain:", app.eraser.verify_chain()["valid"])
 

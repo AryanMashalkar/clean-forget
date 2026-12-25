@@ -15,6 +15,11 @@ from .gateway import Gateway, LeakError, NotActive
 from .meko import MekoGone, Record
 
 GENESIS = "0" * 64
+# Share of an erased text's content words found in a conversation or artifact from which it needs a look:
+# Meko's searches reach memories and documents only.
+OVERLAP = 0.6
+_COMMON = frozenset("about after also asked before been from have into more noted that their them they this "
+                    "wants were when will with would your".split())
 # Cosine similarity (Meko's embedder) from which an item reads enough like an erased one to need a look.
 NEAR = 0.55
 LIMITATIONS = [
@@ -40,7 +45,11 @@ def _strength(record: Record, identifiers) -> str | None:
     found = {pii.strength(s, identifiers) for s in record.human}
     if "strong" in found or pii.strength(record.agent_id, identifiers) == "strong":
         return "strong"
-    return "weak" if "weak" in found else None
+    return "soft" if "soft" in found else "weak" if "weak" in found else None
+
+
+def _content(text: str) -> set[str]:
+    return {w.casefold() for w in pii.words(pii.TOKEN.sub(" ", text)) if len(w) >= 4} - _COMMON
 
 
 def theirs_turns(records, lineage, subject, identifiers) -> set[str]:
@@ -96,7 +105,7 @@ class Eraser:
         records, missing = {}, []
         for datapack in self.db.datapacks():
             try:
-                records[datapack] = self.meko.records(datapack)
+                records[datapack] = self.gw.records(datapack)
             except MekoGone:
                 missing.append(datapack)
         self._discover(subject, identifiers, records, own, state)
@@ -107,6 +116,9 @@ class Eraser:
             self._delete(datapack, subject, identifiers, records, state)
             self._forget_queries(datapack, subject, identifiers, state)
             self._save(subject, state)
+        # Everything in their lineage, whether or not an export showed it, in datapacks now missing too.
+        for datapack in self.db.datapacks():
+            self.vault.destroy_artifact_keys(datapack, self.db.descendants_of(datapack, subject))
 
         not_deletable, review = [], []
         for datapack in records:
@@ -114,7 +126,8 @@ class Eraser:
             not_deletable += left
             review += maybe
         result = attack(
-            self.meko, list(records), identifiers, subject, frozenset(state["prints"]), self.vault.fingerprint, own
+            self.meko, list(records), identifiers, subject, frozenset(state["prints"]), self.vault.fingerprint, own,
+            read=self.gw.records,
         )
         for entry in state["found"].values():
             entry.setdefault("action", "not verified: datapack gone")  # it vanished between two attempts
@@ -127,19 +140,12 @@ class Eraser:
                      "harmless": harmless}
                 )
         not_deletable += [n for n in state["history"] if n["datapack"] in self.db.datapacks()]
-        # An artifact that cannot be deleted is fine only if it is ciphertext under the destroyed key.
-        if result["recovered"] or any(not n["harmless"] for n in not_deletable):
-            status = "incomplete"
-        elif result["suspected_copies"] or result["weak"] or review or missing:
-            status = "needs_review"
-        else:
-            status = "complete"
         report = {
             "cf_report": 1,
             "report_id": state["report_id"],
             "subject": subject,
             "erased_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            "status": status,
+            "status": None,
             "found": list(state["found"].values()),
             "exposure": sorted(state.get("exposure", {}).values(), key=lambda e: (e["agent"], e["item"])),
             "lessons": list(state["lessons"].values()),
@@ -151,9 +157,20 @@ class Eraser:
             "attack": result,
             "duration_seconds": round(time.monotonic() - started, 3),
             "limitations": LIMITATIONS,
-            "key": "destroyed: tokens and encrypted artifacts for this subject can no longer be resolved",
+            "key": "destroyed: tokens for this subject, and the artifacts marked shredded, can no longer be resolved",
         }
+        report["status"] = self._status(report)
         return self._seal(subject, report)
+
+    @staticmethod
+    def _status(report: dict) -> str:
+        attacked = report["attack"]
+        if attacked["recovered"] or any(not n["harmless"] for n in report["not_deletable"]):
+            return "incomplete"
+        open_ = ("needs_review", "datapacks_missing")
+        if any(report[k] for k in open_) or attacked["suspected_copies"] or attacked["weak"]:
+            return "needs_review"
+        return "complete"
 
     def _lessons(self, datapack: str) -> set[str]:
         rows = self.db.all("SELECT meko_id FROM items WHERE datapack_id = %s AND is_lesson", (datapack,))
@@ -192,7 +209,11 @@ class Eraser:
                     f"{datapack}/{record.store}/{record.id}",
                     {"datapack": datapack, "store": record.store, "id": record.id, "found_by": methods},
                 )
-                if record.id not in lessons:
+                # A derived artifact's wording is its parents' and the brand's: not a fingerprint of them.
+                derived = record.store == "artifact" and self.db.one(
+                    "SELECT 1 AS yes FROM item_parents WHERE datapack_id = %s AND meko_id = %s", (datapack, record.id)
+                )
+                if record.id not in lessons and not derived:
                     prints |= hashes
                 # Meko keeps a deleted memory's old values in its history, with no API to remove them.
                 if record.store in ("memory", "promoted") and "identifier" in methods:
@@ -264,7 +285,13 @@ class Eraser:
         skip = (found | others) - lessons
         conversation = uuid.uuid4().hex
         near = state.setdefault("near", {})
+        others_text = [r for r in records if r.store in ("conversation", "artifact") and r.id not in skip]
         for text in texts:
+            mine_words = _content(text)
+            for record in others_text:
+                shared = mine_words & _content(" ".join(record.human))
+                if len(shared) >= 3 and len(shared) >= OVERLAP * len(mine_words):
+                    state.setdefault("overlap", {})[f"{datapack}/{record.id}"] = round(len(shared) / len(mine_words), 2)
             for tool, extra in (("memory_search", {"agent_id": "eraser"}), ("knowledgebase_search", {})):
                 hits = self.meko.call(
                     tool, unrecorded=True, datapack_id=datapack, conversation_id=conversation, query=text, **extra
@@ -317,8 +344,15 @@ class Eraser:
             if record and record.id in lessons and self._keep_lesson(datapack, subject, record, identifiers, everywhere, state):
                 entry["action"] = "kept (lesson)"
             elif record and not self.meko.delete(datapack, record, self.gw.thread(datapack, "eraser")):
-                encrypted = "\nCFENC1:" in record.text
-                entry["action"] = "shredded (encrypted)" if encrypted else "not deletable"
+                if record.store == "artifact":
+                    self.vault.destroy_artifact_keys(datapack, [record.id])
+                shredded = self.vault.artifact_shredded(datapack, record.id)
+                entry["action"] = "shredded (encrypted)" if shredded else "not deletable"
+                if shredded:  # nothing may be derived from it any more
+                    self.db.run(
+                        "UPDATE items SET deleted_at = now() WHERE datapack_id = %s AND meko_id = %s",
+                        (datapack, record.id),
+                    )
             else:  # deleted now, or by an earlier attempt
                 entry["action"] = "deleted"
                 self.db.run(
@@ -342,24 +376,34 @@ class Eraser:
             r["meko_id"]
             for r in self.db.all("SELECT meko_id FROM unattributed WHERE datapack_id = %s", (datapack,))
         }
+        lineage = self.db.descendants_of(datapack, subject)
+        lessons = self._lessons(datapack)
         left, review = [], []
-        for record in self.meko.records(datapack):
+        for record in self.gw.records(datapack):
             if record.sha256 in own:
                 continue
             entry = {"datapack": datapack, "store": record.store, "id": record.id}
             strength = _strength(record, identifiers)
-            if record.store != "artifact" and (subject in record.text or strength == "strong"):
+            theirs = record.id in lineage and record.id not in lessons
+            if record.store != "artifact" and (
+                subject in record.text or strength == "strong" or (strength == "soft" and theirs)
+            ):
                 left.append(
                     {"datapack": datapack, "id": record.id, "what": f"{record.store} still present after deletion",
                      "remedy": "DELETE /datapacks/{datapack}", "harmless": False}
                 )
             elif record.id not in known:
                 review.append({**entry, "why": "not in lineage: written around the gateway, or a write that failed"})
-            elif record.id in mentioned or (strength == "weak" and record.store != "artifact"):
-                review.append({**entry, "why": "holds one word of the name: may be about them, or not"})
+            elif strength == "soft":
+                review.append({**entry, "why": "holds their address or id, but nothing else ties it to them"})
+            elif record.id in mentioned or strength == "weak":
+                review.append({**entry, "why": "holds one word of the name, or their address or id: may be about them"})
             elif f"{datapack}/{record.id}" in state.get("near", {}):
                 score = state["near"][f"{datapack}/{record.id}"]
                 review.append({**entry, "why": f"reads much like erased text (similarity {score})"})
+            elif f"{datapack}/{record.id}" in state.get("overlap", {}):
+                share = state["overlap"][f"{datapack}/{record.id}"]
+                review.append({**entry, "why": f"reads much like erased text (shares {share:.0%} of its words)"})
             elif record.id in undeclared:
                 review.append({**entry, "why": "written without saying whom it is about"})
         return left, review
@@ -431,34 +475,79 @@ class Eraser:
 
     def _forget_queries(self, datapack, subject, identifiers, state) -> None:
         for question in self.meko.questions(datapack):
-            if subject in question["query"] or pii.strength(question["query"], identifiers) == "strong":
+            if subject in question["query"] or pii.strength(question["query"], identifiers) in ("strong", "soft"):
                 for conversation in question["conversations"] or [""]:
                     state["queries"] += self.meko.forget_asks(datapack, conversation)
 
     # -- reports ----------------------------------------------------------------------------------
 
     def _seal(self, subject: str, report: dict) -> dict:
-        body = json.dumps(report, sort_keys=True, separators=(",", ":"))
         sealed = {}
 
         def record(conn):
-            row = conn.execute("SELECT hash FROM reports ORDER BY seq DESC LIMIT 1").fetchone()
-            sealed["prev"] = row["hash"] if row else GENESIS
-            sealed["hash"] = _sha(sealed["prev"] + body)
-            conn.execute(
-                "INSERT INTO reports (subject_id, body, prev_hash, hash) VALUES (%s, %s, %s, %s)",
-                (subject, body, sealed["prev"], sealed["hash"]),
-            )
+            sealed.update(self._append(conn, subject, report))
             conn.execute("DELETE FROM journal WHERE subject_id = %s", (subject,))
 
         # One transaction: there is never a destroyed key without its report.
         self.vault.shred(subject, then=record)
         self._file_report(subject)
-        return {**report, "hash": sealed["hash"], "prev_hash": sealed["prev"]}
+        return {**report, **sealed}
+
+    @staticmethod
+    def _append(conn, subject: str, report: dict) -> dict:
+        """Add a report to the hash chain."""
+        body = json.dumps(report, sort_keys=True, separators=(",", ":"))
+        row = conn.execute("SELECT hash FROM reports ORDER BY seq DESC LIMIT 1").fetchone()
+        prev = row["hash"] if row else GENESIS
+        conn.execute(
+            "INSERT INTO reports (subject_id, body, prev_hash, hash) VALUES (%s, %s, %s, %s)",
+            (subject, body, prev, _sha(prev + body)),
+        )
+        return {"hash": _sha(prev + body), "prev_hash": prev}
+
+    def resolve(self, subject: str, item: str, decision: str) -> dict:
+        """A person settles one item the report sent to review: "keep" (it is not about the erased
+        person) or "delete". A new report saying so is added to the chain; the old one stays."""
+        if decision not in ("keep", "delete"):
+            raise ValueError('decision is "keep" or "delete"')
+        with self.db.lock(exclusive=True):
+            report = self.report(subject)
+            report.pop("hash"), report.pop("prev_hash")
+            attacked = report["attack"]
+            listed = [report["needs_review"], attacked["suspected_copies"], attacked["weak"]]
+            entry = next((e for entries in listed for e in entries if e.get("id") == item), None)
+            if not entry:
+                raise ValueError("that item is not waiting for review in this report")
+            datapack = entry["datapack"]
+            if decision == "delete":
+                self._remove(datapack, item)
+            for entries in listed:
+                before = len(entries)
+                entries[:] = [e for e in entries if e.get("id") != item]
+                # Hits with no id are searches echoing records: they go with the last record.
+                if len(entries) < before and not any("id" in e for e in entries):
+                    entries.clear()
+            report.setdefault("reviews", []).append(
+                {"datapack": datapack, "id": item, "decision": decision,
+                 "at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+            )
+            report["status"] = self._status(report)
+            with self.db.connect() as conn:
+                sealed = self._append(conn, subject, report)
+            self._file_report(subject)
+            return {**report, **sealed}
+
+    def _remove(self, datapack: str, item: str) -> None:
+        record = next((r for r in self.meko.records(datapack) if r.id == item), None)
+        if record and not self.meko.delete(datapack, record, self.gw.thread(datapack, "eraser")):
+            self.vault.destroy_artifact_keys(datapack, [item])
+            if not self.vault.artifact_shredded(datapack, item):
+                raise ValueError("this cannot be deleted on its own: delete its datapack")
+        self.db.run("UPDATE items SET deleted_at = now() WHERE datapack_id = %s AND meko_id = %s", (datapack, item))
 
     def _file_report(self, subject: str) -> None:
         """Keep a copy of the report in Meko, once."""
-        row = self.db.one("SELECT body FROM reports WHERE subject_id = %s", (subject,))
+        row = self.db.one("SELECT body FROM reports WHERE subject_id = %s ORDER BY seq DESC LIMIT 1", (subject,))
         if not row:
             return
         body = row["body"]
@@ -478,7 +567,9 @@ class Eraser:
             return
 
     def report(self, subject: str) -> dict:
-        row = self.db.one("SELECT body, hash, prev_hash FROM reports WHERE subject_id = %s", (subject,))
+        row = self.db.one(
+            "SELECT body, hash, prev_hash FROM reports WHERE subject_id = %s ORDER BY seq DESC LIMIT 1", (subject,)
+        )
         if not row:
             raise NotActive("no report for this subject")
         return {**json.loads(row["body"]), "hash": row["hash"], "prev_hash": row["prev_hash"]}

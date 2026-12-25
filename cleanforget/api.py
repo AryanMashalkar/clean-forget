@@ -60,6 +60,11 @@ class AttributionIn(BaseModel):
     about_no_one: bool = False
 
 
+class ReviewIn(BaseModel):
+    item_id: str
+    decision: str
+
+
 class SearchIn(BaseModel):
     query: str = Text
     agent: str = "segmentation"
@@ -178,6 +183,11 @@ def create_app(services: App | None = None) -> FastAPI:
     @api.get("/erasures/{subject_id}", dependencies=private)
     def report(subject_id: str):
         return svc.eraser.report(subject_id)
+
+    @api.post("/erasures/{subject_id}/review", dependencies=private)
+    def resolve(subject_id: str, body: ReviewIn):
+        """A person keeps or deletes an item the report sent to review; a new report is chained."""
+        return svc.eraser.resolve(subject_id, body.item_id, body.decision)
 
     @api.get("/reports/verify", dependencies=private)
     def verify():

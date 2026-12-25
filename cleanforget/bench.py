@@ -110,7 +110,7 @@ def naive_delete(app: App, datapack: str, person: dict, thread: str) -> None:
 
 def measure(app: App, datapack: str, people: list[dict], planted: list[dict]) -> dict:
     """What a reader of the datapack can still get about these people."""
-    records = app.meko.records(datapack)
+    records = app.gateway.records(datapack)
     readable = {r.id for r in records if "\nCFENC1:" not in r.text}
     return {
         "readable": {kind: sum(p[kind] in readable for p in planted) for kind in KINDS},
