@@ -174,6 +174,8 @@ class World:
         """Run the viewer's own words as searches and against every stored record. What they typed is
         sent to Meko only in unrecorded searches, and is neither stored nor logged nor echoed."""
         svc, gw = self.svc, self.svc.gateway
+        if not svc.meko.local:  # what a Meko elsewhere records of a search cannot be checked from here
+            raise HTTPException(409, "Meko is not on this computer, so nothing typed here is sent to it.")
         try:  # Meko's owner can have it keep every call's arguments: then the words would be stored
             kept = svc.meko.rest("GET", "/settings/call-contents", missing_ok=True)
             if kept.status_code != 404 and kept.json()["data"].get("keep"):
@@ -247,7 +249,7 @@ def create_web_app(
             with svc.db.lock():
                 return world.people()
 
-        protect(api, room)  # first, so that the headers below go on its refusals too
+        protect(api, room, api.state.token)  # first, so that the headers below go on its refusals too
     api.add_middleware(GZipMiddleware, minimum_size=2000)
     pairing = [code or secrets.token_urlsafe(16)]
     api.state.pairing_code = pairing[0]

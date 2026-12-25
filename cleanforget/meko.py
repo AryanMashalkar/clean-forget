@@ -58,6 +58,7 @@ class Meko:
         self.mcp_url = mcp_url or url.rstrip("/") + "/mcp"
         self.api_url = (api_url or url.rstrip("/") + "/api/v1").rstrip("/")
         local = [self._loopback(u) for u in (self.mcp_url, self.api_url)]
+        self.local = all(local)
         for address, here in zip((self.mcp_url, self.api_url), local):
             if not here and not address.startswith("https://"):
                 raise ValueError("a Meko that is not on this computer needs an https:// address: the token goes with every call")

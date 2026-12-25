@@ -86,7 +86,8 @@ customer and check the report chain. It works without WebGL and with reduced mot
 - After an erasure, **Try to get them back** (in Explore) takes anything you type, runs it through
   `context_search`, `memory_search` and `knowledgebase_search` and against every stored record, and shows what
   came back. The words go to Meko only in searches it does not record, and the app neither stores, logs nor
-  echoes them; if Meko has been set to keep call contents, the box refuses. It matches wording, so it does not
+  echoes them; if Meko has been set to keep call contents, or is not on this computer, the box
+  refuses. It matches wording, so it does not
   show that no paraphrase is left.
 - It runs on its own new database schema, and "new room" deletes that schema's datapacks only.
 - The address carries a one-time pairing code in its fragment, traded once for the API token, which is kept
@@ -163,9 +164,20 @@ stand-in server, **not against a real model**.
 Set the variables above (see [.env.example](.env.example); keys stay out of the repository) and run
 `make cloud-check`. It tries each thing Clean Forget needs on a throwaway datapack of made-up text and says
 what worked. It passes against the local Meko. **It has not been run against Meko Cloud or a real model.**
-By Meko's own source (`docs/api.md`), three things used here are the local build's and not Meko Cloud's:
-datapack export, `knowledgebase_upload_file` and search `filters`. The erasure reads everything through the
-export, so **expect the eraser not to run on Meko Cloud as it stands.**
+**The eraser does not run on Meko Cloud.** By Meko's own source (`src/meko/docs/api.md` at the pinned
+revision), these things used here are the local build's and not Meko Cloud's:
+
+| Local build only | What depends on it | On Meko Cloud |
+| --- | --- | --- |
+| Datapack export (`GET /datapacks/{id}/export`) | The eraser reads every record through it, before and after deleting; also the call log, the hall in the web app, `/items/{id}/why`'s readers | Erasure stops at its first read; nothing is deleted |
+| Context Gaps (`/datapacks/{id}/questions`) | Removing recorded search text about the person | Not available |
+| Memory extractor setting | A line in every report | Not available |
+| `knowledgebase_upload_file` (by path) | Every knowledge note the gateway writes | Writing knowledge fails |
+| Search `filters` | Reading erasure learnings | Learnings are not read |
+| Call-contents setting, `X-Meko-Client` | "Try to get them back" | The box refuses |
+
+There is no fallback. One built on listing each store over REST and a ledger of ids would not see records
+written around the gateway, and could not be checked here without a Cloud account, so it is not offered.
 
 ## Meko's self-learning
 

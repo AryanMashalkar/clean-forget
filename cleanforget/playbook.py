@@ -54,7 +54,7 @@ class Playbook:
                 conversation_id=uuid.uuid4().hex, query=_QUERY, limit=200,
                 filters=json.dumps({"cf": MARK}),
             ).get("results") or []
-        except (MekoError, httpx.HTTPError):
+        except (MekoError, httpx.HTTPError, KeyError, TypeError, ValueError, AttributeError):  # or a reply of another shape
             self._id = None
             return {"read": 0, "widen": [], "error": "learnings could not be read from Meko"}
         widen = {s for h in hits for s in str((h.get("metadata") or {}).get("widen", "")).split(",")}
@@ -89,5 +89,5 @@ class Playbook:
                 "memory_add", datapack_id=self._datapack(), agent_id="eraser", conversation_id=uuid.uuid4().hex,
                 text=text, metadata=json.dumps({"cf": MARK, "widen": ",".join(widen)}),
             )
-        except (MekoError, httpx.HTTPError):
+        except (MekoError, httpx.HTTPError, KeyError, TypeError, ValueError):
             self._id = None  # learning is a help, never a condition of erasing

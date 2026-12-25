@@ -5,11 +5,14 @@ web app's own story makes about its invented customers, word for word, so nobody
 data into the demo. Searches ("Try to get them back") store nothing.
 """
 
+import hmac
 import json
 import re
 import time
 
 from fastapi.responses import JSONResponse
+from fastapi.security.utils import get_authorization_scheme_param
+from starlette.concurrency import run_in_threadpool
 
 # The story's words: web/src/story.js says the same (tests/test_public.py holds them to it).
 WISHES = ("a morning call", "a WhatsApp discount", "the premium renewal", "a festival email")
@@ -59,7 +62,7 @@ def story_write(path: str, body: dict, people: list[dict]) -> bool:
     return False
 
 
-def protect(api, people) -> None:
+def protect(api, people, token: str) -> None:
     """Add the limits to the app. people() gives the room's invented customers."""
     limiter = Limiter()
 
@@ -68,11 +71,15 @@ def protect(api, people) -> None:
 
     @api.middleware("http")
     async def public_demo(request, call_next):
-        path, method = request.url.path, request.method
+        # The path the router matches: request.url is rebuilt with the Host header, which the caller chooses.
+        path, method = request.scope["path"], request.method
         if path.startswith("/assets/") or path == "/":
             return await call_next(request)
         who = request.client.host if request.client else "?"
-        costly = method == "POST" and _COSTLY.fullmatch(path)
+        # Only the token holder's requests use up the shared budget: a stranger must not be able to spend it.
+        scheme, given = get_authorization_scheme_param(request.headers.get("authorization"))
+        holder = scheme.lower() == "bearer" and hmac.compare_digest(given.encode(), token.encode())
+        costly = holder and method == "POST" and _COSTLY.fullmatch(path)
         if not limiter.allow(who, 240) or (
             costly and not (limiter.allow("costly " + who, 20) and limiter.allow("costly, everyone", 60))
         ):
@@ -85,7 +92,7 @@ def protect(api, people) -> None:
                 return refuse(413, "request too large for this demo")
             if not _OPEN.fullmatch(path):
                 try:
-                    allowed = story_write(path, json.loads(await request.body()), people())
+                    allowed = story_write(path, json.loads(await request.body()), await run_in_threadpool(people))
                 except (ValueError, KeyError, TypeError, AttributeError):
                     allowed = False
                 if not allowed:

@@ -32,11 +32,13 @@ of it, for example with [Caddy](https://caddyserver.com): `caddy reverse-proxy -
 ## What the public mode does (`CF_PUBLIC=1`, set in compose.yaml)
 
 - Stores only the story's own notes about its invented customers, word for word. `POST /subjects`,
-  `/search`, `/artifacts`, other notes and every `DELETE` are refused. So visitors cannot put real personal
-  data in. Say "synthetic data only" on wherever you link it.
+  `/search`, `/artifacts`, other notes and every `DELETE` are refused, so a visitor cannot get text of their
+  own stored. What they type into "Try to get them back" still passes through the app to Meko, unrecorded. Say "synthetic data only" on wherever you link it.
 - Rate limits: 240 requests a minute for one address, and for the expensive ones (new room, erase, campaign,
-  searches) 20 a minute for one address and 60 for everyone. Behind a proxy all visitors may share one
-  address, so these act as totals. Set `FORWARDED_ALLOW_IPS` to the proxy's address to tell them apart.
+  searches) 20 a minute for one address and 60 for everyone with the token. Behind a proxy all visitors share
+  one address, so these act as totals, and a stranger's requests count against the 240 too. To tell visitors
+  apart, put `FORWARDED_ALLOW_IPS=*` in `.env`: safe only while the port stays on `127.0.0.1` behind a proxy
+  that overwrites `X-Forwarded-For`, as Caddy does by default.
 - Request bodies over 32 kB are refused.
 
 ## Limits

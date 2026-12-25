@@ -34,6 +34,8 @@ services:
       CF_PUBLIC: "1"
       CF_HOST: 0.0.0.0
       CF_PUBLIC_URL: ${CF_PUBLIC_URL:-}
+      # Which proxy may say who the visitor is (for the per-address limits). See DEPLOY.md.
+      FORWARDED_ALLOW_IPS: ${FORWARDED_ALLOW_IPS:-127.0.0.1}
       CF_DATABASE_URL: host=postgres port=5432 user=postgres password=${POSTGRES_PASSWORD} dbname=cleanforget
       CF_SECRETS_DIR: /app/.secrets
       MEKO_URL: http://127.0.0.1:7777

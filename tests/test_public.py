@@ -46,3 +46,23 @@ def test_public_demo_stores_only_the_story(app, tmp_path):
     assert client.post("/demo/try", json={"text": mine}).status_code == 200
     assert client.post("/memories", content=b"x" * 40_000).status_code == 413
     assert 429 in [client.post("/demo/try", json={"text": "ab"}).status_code for _ in range(25)]
+
+
+def test_a_stranger_cannot_spend_the_shared_budget_or_dodge_the_limits(app, tmp_path):
+    api = create_web_app(app, tmp_path / "none", code="c", public=True)
+    stranger = TestClient(api)
+    assert {stranger.post("/demo/try", json={"text": "ab"}).status_code for _ in range(70)} == {401}
+    holder = TestClient(api, headers={"Authorization": f"bearer {api.state.token}"})  # the scheme's case is free
+    assert holder.post("/demo/try", json={"text": "ab"}).status_code == 200
+    assert 429 in [holder.post("/demo/try", json={"text": "ab"}).status_code for _ in range(25)]
+    # A Host header that rewrites request.url does not move a write past the story-only rule.
+    note = {"text": "Ravi Kumar lives at 4 Lake Road", "about_no_one": True}
+    assert holder.post("/memories", json=note, headers={"Host": "x/assets/?"}).status_code == 403
+
+
+def test_nothing_typed_goes_to_a_meko_elsewhere(app, tmp_path, monkeypatch):
+    api = create_web_app(app, tmp_path / "none", code="c")
+    holder = TestClient(api, headers={"Authorization": f"Bearer {api.state.token}"})
+    monkeypatch.setattr(app.meko, "local", False)
+    monkeypatch.setattr(app.meko, "call", lambda *a, **k: (_ for _ in ()).throw(AssertionError("sent")))
+    assert holder.post("/demo/try", json={"text": "anything"}).status_code == 409
