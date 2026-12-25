@@ -303,7 +303,7 @@ export function drawReport(g, report, proof) {
     g.fillStyle = CHALK;
     g.fillText(label, 72, y);
     g.textAlign = 'right';
-    g.font = `64px ${BODY}`;
+    g.font = `bold 56px ${DATA}`;
     g.fillText(String(value), w - 72, y + 4);
     g.textAlign = 'left';
     g.fillStyle = 'rgba(238,241,236,0.35)';

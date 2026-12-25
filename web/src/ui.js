@@ -32,7 +32,7 @@ export class UI {
     if (browse && wide) insets.left = browse.right;
     const title = box('#title .title-copy');
     if (title) {
-      if (wide) insets.left = title.right * 0.82;
+      if (wide) insets.left = title.right + 12;
       else insets.bottom = innerHeight - title.top;
       insets.top = wide ? 20 : 56;
     }

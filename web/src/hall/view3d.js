@@ -323,6 +323,7 @@ export class HallView {
       }),
     );
     await clock.wait(0.7);
+    this.shot({ kind: 'ids', ids: changes.map((c) => c.item.id) }, 1.6);
     await Promise.all(
       flights.map((f, i) => {
         const back = f.back();
@@ -635,7 +636,8 @@ export class HallView {
     const { w, h, insets } = this.room2d();
     const tan = Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2));
     const freeW = Math.max(0.3, (w - insets.left - insets.right) / w);
-    const freeH = Math.max(0.25, (h - insets.top - insets.bottom) / h);
+    // The caption grows by the facts found on the way, so room is left for them.
+    const freeH = Math.max(0.25, (h - insets.top - insets.bottom - 50) / h);
     // Near enough to read, with the neighbours in the corner of the eye.
     const distance = Math.max((this.portrait ? 2.4 : 3.4) / 2 / (tan * this.camera.aspect * freeW), 2.7 / 2 / (tan * freeH));
     const view = (t) => {
@@ -646,6 +648,7 @@ export class HallView {
     const offset = new THREE.Vector2((insets.right - insets.left) / 2, (insets.bottom - insets.top) / 2);
     const from = { p: this.camera.position.clone(), l: this.look.clone(), o: this.offset.clone() };
     const shot = ++this.shots;
+    this.trailing = shot;
     let next = 0;
     const move = (v) => {
       if (this.shots !== shot) return;
@@ -672,6 +675,7 @@ export class HallView {
       .then(() => this.clock.tween(seconds, move, (t) => t * 0.6 + 0.4 * t * t * (3 - 2 * t)))
       .then(() => {
         while (next < ids.length) arrive(next++);
+        this.trailing = 0;
       });
   }
 
@@ -774,6 +778,7 @@ export class HallView {
     const offset = new THREE.Vector2((insets.right - insets.left) / 2, (insets.bottom - insets.top) / 2);
     const from = { p: this.camera.position.clone(), l: this.look.clone(), o: this.offset.clone() };
     const duration = this.reduced ? 0 : seconds;
+    this.arrives = this.clock.now + duration;
     return this.clock.tween(duration, (v) => {
       if (this.shots !== shot) return;
       this.base.lerpVectors(from.p, position, v);
@@ -787,7 +792,9 @@ export class HallView {
 
   /** Frame the current shot again if the overlays have changed size since. */
   reframe(seconds = 1.2) {
-    if (!this.controls.enabled && JSON.stringify(this.insets()) !== this.framed) this.shot(this.spec, seconds);
+    // A move along the thread is never cut short, and a slow push keeps its pace.
+    if (this.controls.enabled || this.trailing === this.shots) return;
+    if (JSON.stringify(this.insets()) !== this.framed) this.shot(this.spec, Math.max(seconds, (this.arrives ?? 0) - this.clock.now));
   }
 
   explore(on) {
