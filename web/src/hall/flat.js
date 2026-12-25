@@ -1,0 +1,98 @@
+// The same room without WebGL: lines of prints as ordinary elements. Same model, same calls.
+import { h } from '../dom.js';
+import { kindOf, lines, shortId } from '../model.js';
+
+const SAY = { washed: 'Washed out: deleted', sealed: 'Key destroyed: only ciphertext is left', kept: 'Kept: about many, naming none', review: 'Needs a person', failed: 'Still there' };
+
+export class FlatView {
+  constructor(host, clock, { onPick }) {
+    this.clock = clock;
+    this.onPick = onPick;
+    this.root = h('div', { class: 'flat' });
+    host.replaceChildren(this.root);
+    this.cards = new Map();
+    this.model = null;
+    this.portrait = false;
+  }
+
+  card(item, model) {
+    const hot = model.hot.includes(item.id);
+    let body = item.shown || item.stored;
+    if (item.state === 'washed') body = '';
+    if (item.state === 'sealed') body = item.stored.slice(0, 90) + '…';
+    const text = h('p', { class: item.state === 'sealed' ? 'cipher' : '' });
+    let rest = body;
+    for (const mark of hot ? model.marks : []) {
+      const at = rest.indexOf(mark);
+      if (at < 0) continue;
+      text.append(rest.slice(0, at), h('mark', {}, mark));
+      rest = rest.slice(at + mark.length);
+    }
+    text.append(rest);
+    return h(
+      'button',
+      { class: `card ${item.state}${hot ? ' hot' : ''}${model.target && !item.about.includes(model.target) ? ' dim' : ''}`, type: 'button', 'data-id': item.id, onclick: () => this.onPick(item.id) },
+      h('span', { class: 'card-kind' }, kindOf(item)),
+      text,
+      h('span', { class: 'card-foot' }, SAY[item.state] ?? `${item.role === 'brand' ? 'about no one' : `${item.agent} agent`} · ${shortId(item.id)}`),
+    );
+  }
+
+  setModel(model) {
+    this.model = model;
+    queueMicrotask(() => this.reframe());
+    const focused = document.activeElement?.dataset?.id;
+    const before = new Set(this.cards.keys());
+    this.cards.clear();
+    this.root.classList.toggle('safelight', model.safelight);
+    this.root.replaceChildren(
+      ...lines(model).map(({ key, items }) => {
+        const person = model.people.find((p) => p.subject_id === key);
+        return h(
+          'section',
+          { class: `line${key === model.target ? ' target' : ''}` },
+          h('h3', {}, person ? (person.name ?? 'Name erased') : 'The team’s shared work'),
+          h(
+            'div',
+            { class: 'pegged' },
+            items.map((item) => {
+              const node = this.card(item, model);
+              if (!before.has(item.id)) node.classList.add('arrive');
+              this.cards.set(item.id, node);
+              return node;
+            }),
+          ),
+        );
+      }),
+    );
+    if (focused) this.cards.get(focused)?.focus({ preventScroll: true });
+    return Promise.resolve();
+  }
+
+  shot(spec) {
+    const node = spec.ids && this.cards.get(spec.ids[0]);
+    if (node) node.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    else if (spec.kind === 'overview' || spec.kind === 'title') this.root.scrollTo({ top: 0, behavior: 'smooth' });
+    return Promise.resolve();
+  }
+
+  reframe() {
+    const insets = this.insets();
+    this.root.style.padding = `${insets.top + 16}px ${insets.right + 16}px ${insets.bottom + 24}px ${insets.left + 16}px`;
+  }
+
+  volley() {
+    return Promise.resolve();
+  }
+
+  busy(on) {
+    this.root.classList.toggle('busy', on);
+  }
+
+  explore() {}
+  nudge() {}
+  render() {}
+  destroy() {
+    this.root.remove();
+  }
+}

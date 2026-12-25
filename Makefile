@@ -23,8 +23,18 @@ bench: setup
 serve: setup
 	$(PY) -m uvicorn cleanforget.api:create_app --factory --host 127.0.0.1 --port $${CF_PORT:-8099}
 
+web/node_modules/.ok: web/package.json web/package-lock.json
+	cd web && npm ci --no-audit --no-fund
+	touch $@
+
+web/dist/index.html: web/node_modules/.ok web/index.html web/vite.config.js $(shell find web/src -type f)
+	cd web && npm run build
+
+web: setup web/dist/index.html
+	$(PY) -m cleanforget.web
+
 stop:
 	scripts/meko.sh stop
 	scripts/postgres.sh stop
 
-.PHONY: setup demo test bench serve stop
+.PHONY: setup demo test bench serve web stop

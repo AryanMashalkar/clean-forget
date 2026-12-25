@@ -3,7 +3,8 @@
 A marketing team of agents shares customer memory in [Meko](https://github.com/yugabyte/meko). When a
 customer asks to be erased (India DPDP / GDPR), Clean Forget finds what is linked to them, deletes
 or crypto-shreds it, keeps the lesson that is not about them, attacks itself to get the person back, and
-writes a hash-chained erasure report. Backend only. It is an engineering control, not legal advice or a
+writes a hash-chained erasure report. It has an HTTP API and a [web app](#web-app) that shows it happening.
+It is an engineering control, not legal advice or a
 certification of compliance.
 
 ## What you get (30 seconds)
@@ -70,6 +71,25 @@ artifacts). The copy agent works from the segmentation agent's decision trace in
  "attack": {"probes": 51, "recovered": [], "weak": [], "suspected_copies": []},
  "hash": "e34495bf…", "prev_hash": "00000000…"}
 ```
+
+## Web app
+
+```sh
+make web      # needs Node 22.13+; builds web/ and serves it with the API on 127.0.0.1:8099
+```
+
+Open the address it prints. A directed story (about two minutes) registers synthetic customers, has the
+agents write, takes one erasure request and shows what was found, washed out, attacked, left for a person
+and sealed; then you can look around, read any record as stored and as a reader gets it, erase another
+customer and check the report chain. It works without WebGL and with reduced motion.
+
+- It runs on its own new database schema, and "new room" deletes that schema's datapacks only.
+- The address carries a one-time pairing code in its fragment, traded once for the API token, which is kept
+  in the tab's session storage. A second browser asks for the token.
+- It adds `POST /demo/pair`, `POST /demo/reset`, `GET /demo/hall` (what Meko holds, with what a reader can
+  make of it) and `POST /demo/probe` (the attacker's searches, counted). All but `pair` need the token.
+  `make serve` does not have these routes.
+- Design notes: [DESIGN.md](DESIGN.md). Frontend tests: `cd web && npm test`.
 
 ## Why a normal delete is not enough
 

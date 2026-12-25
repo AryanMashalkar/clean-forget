@@ -111,6 +111,7 @@ def create_app(services: App | None = None) -> FastAPI:
         return {"ok": True, "llm": svc.llm.name}
 
     private = [Depends(authorised)]
+    api.state.private, api.state.services = private, svc  # for web.py, which adds routes
     customer = lambda: svc.datapack("customer")  # noqa: E731
     gw = svc.gateway
 

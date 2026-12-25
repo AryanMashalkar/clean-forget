@@ -1,0 +1,222 @@
+// Captions, controls, the reading and report panels. Text only; no backend calls here.
+import { $, h } from './dom.js';
+import { kindOf, shortId, plural } from './model.js';
+
+export class UI {
+  constructor(onResize) {
+    this.onResize = onResize;
+    this.asking = null;
+  }
+
+  /** Room the overlays take, so that the camera frames what is left. */
+  insets() {
+    const wide = innerWidth > 860;
+    const box = (s) => {
+      const node = $(s);
+      return node && !node.hidden && node.getClientRects().length ? node.getBoundingClientRect() : null;
+    };
+    const insets = { top: 56, right: 0, bottom: 0, left: 0 };
+    const stage = box('#lower');
+    if (stage && stage.height > 4) insets.bottom = innerHeight - stage.top;
+    const panel = box('#panel');
+    if (panel) {
+      if (wide) insets.right = innerWidth - panel.left;
+      else insets.bottom = innerHeight - panel.top;
+    }
+    const browse = box('#browse-box[open]');
+    if (browse && wide) insets.left = browse.right;
+    const title = box('#title .title-copy');
+    if (title) {
+      if (wide) insets.left = title.right * 0.82;
+      else insets.bottom = innerHeight - title.top;
+      insets.top = wide ? 20 : 56;
+    }
+    return insets;
+  }
+
+  caption(title, body = '', facts = []) {
+    const node = h(
+      'div',
+      { class: 'caption-in' },
+      h('h2', {}, title),
+      body && h('p', {}, body),
+      facts.length > 0 && h('ul', { class: 'facts' }, facts.map((f) => h('li', {}, f))),
+    );
+    $('#caption').replaceChildren(node);
+    this.onResize();
+  }
+
+  addFact(text) {
+    let list = $('#caption .facts');
+    if (!list) $('#caption .caption-in')?.append((list = h('ul', { class: 'facts' })));
+    list?.append(h('li', {}, text));
+    while (list && list.children.length > (innerWidth > 860 ? 4 : 2)) list.firstChild.remove();
+    this.onResize();
+  }
+
+  /** Buttons the viewer has to press. Resolves null if the chapter is left without an answer. */
+  ask(quote, choices) {
+    this.cancelAsk();
+    return new Promise((resolve) => {
+      const done = (value) => {
+        this.asking = null;
+        $('#action').replaceChildren();
+        this.onResize();
+        resolve(value);
+      };
+      this.asking = done;
+      $('#action').replaceChildren(
+        h('blockquote', {}, quote),
+        h('div', { class: 'choices' }, choices.map((c) => h('button', { type: 'button', class: c.primary ? 'primary' : '', onclick: () => done(c.value) }, c.label))),
+      );
+      this.onResize();
+      $('#action button')?.focus({ preventScroll: true });
+    });
+  }
+
+  cancelAsk() {
+    this.asking?.(null);
+  }
+
+  waiting(text) {
+    $('#waiting').textContent = text;
+    $('#waiting').hidden = !text;
+  }
+
+  announce(text) {
+    $('#announce').textContent = text;
+  }
+
+  error(message, choices) {
+    return new Promise((resolve) => {
+      const box = $('#error');
+      const done = (value) => {
+        box.hidden = true;
+        resolve(value);
+      };
+      box.replaceChildren(
+        h('h2', {}, 'That did not work'),
+        h('p', {}, message),
+        h('div', { class: 'choices' }, choices.map((c, i) => h('button', { type: 'button', class: i ? '' : 'primary', onclick: () => done(c.value) }, c.label))),
+      );
+      box.hidden = false;
+      box.querySelector('button').focus();
+    });
+  }
+
+  askToken(message) {
+    return new Promise((resolve) => {
+      const form = $('#pair');
+      const input = h('input', { type: 'password', id: 'token', autocomplete: 'off', required: true, spellcheck: 'false' });
+      form.replaceChildren(
+        h('h2', {}, 'Open the room'),
+        h('p', {}, message),
+        h('label', { for: 'token' }, 'API token'),
+        input,
+        h('p', { class: 'hint' }, 'In the project folder: ', h('code', {}, "od -An -tx1 .secrets/api.token | tr -d ' \\n'")),
+        h('button', { type: 'submit', class: 'primary' }, 'Enter'),
+      );
+      form.onsubmit = (event) => {
+        event.preventDefault();
+        form.hidden = true;
+        resolve(input.value);
+      };
+      form.hidden = false;
+      input.focus();
+    });
+  }
+
+  panel(...children) {
+    const panel = $('#panel');
+    panel.replaceChildren(...children.flat().filter(Boolean));
+    panel.hidden = children.length === 0;
+    panel.scrollTop = 0;
+    this.onResize();
+  }
+
+  closePanel() {
+    $('#panel').hidden = true;
+    $('#panel').replaceChildren();
+    this.onResize();
+  }
+
+  report(report, actions) {
+    const count = (action) => report.found.filter((f) => f.action === action).length;
+    const words = { complete: 'Forgotten', needs_review: 'Not finished: a person still has to decide', incomplete: 'Incomplete: something could not be removed' };
+    const row = (label, value) => [h('dt', {}, label), h('dd', {}, value)];
+    const agents = [...new Set(report.exposure.map((e) => e.agent))];
+    const open = report.needs_review.length + report.attack.suspected_copies.length + report.attack.weak.length;
+    return [
+      h(
+        'article',
+        { class: `sheet ${report.status}` },
+        h('h2', {}, words[report.status] ?? report.status),
+        h('p', {}, `For one synthetic customer, named here only as ${report.subject}: the report holds no personal data. Status from the backend: ${report.status}.`),
+        h(
+          'dl',
+          {},
+          row('Traces found', String(report.found.length)),
+          row('Deleted', String(count('deleted') + count('rewritten'))),
+          row('Ciphertext, key destroyed', String(count('shredded (encrypted)'))),
+          row('Lessons kept', String(count('kept (lesson)'))),
+          row('Attacker probes', String(report.attack.probes)),
+          row('Recovered', String(report.attack.recovered.length)),
+          row('Waiting for a person', String(open)),
+          row('Had read it', agents.length ? agents.join(', ') : 'no agent'),
+          row('Took', `${report.duration_seconds} s`),
+        ),
+        report.reviews?.length > 0 && h('p', {}, `Decided by a person: ${report.reviews.map((r) => `${r.decision} ${shortId(r.id)}`).join(', ')}.`),
+        h('h3', {}, 'Seal'),
+        h('p', { class: 'hash' }, report.hash),
+        h('p', { class: 'hash prev' }, `follows ${report.prev_hash}`),
+        h('p', { class: 'verdict', id: 'chain', 'aria-live': 'polite' }),
+        h('div', { class: 'choices' }, actions.map((a) => h('button', { type: 'button', class: a.primary ? 'primary' : '', onclick: a.run }, a.label))),
+        h('details', {}, h('summary', {}, 'What this report does not cover'), h('ul', {}, report.limitations.map((l) => h('li', {}, l)))),
+      ),
+    ];
+  }
+
+  chain(result) {
+    const node = $('#chain');
+    if (!node) return;
+    node.textContent = result.valid
+      ? `Chain checked: ${plural(result.reports, 'report')} in order, nothing altered.`
+      : `Chain broken at report ${result.broken_at}. Do not trust these reports.`;
+    node.classList.toggle('broken', !result.valid);
+  }
+
+  reading(item, model, report, { onPick, onClose }) {
+    const byId = new Map(model.items.map((i) => [i.id, i]));
+    const link = (id) => (byId.has(id) ? h('button', { type: 'button', class: 'link', onclick: () => onPick(id) }, `${kindOf(byId.get(id)).toLowerCase()} ${shortId(id)}`) : h('span', {}, shortId(id)));
+    const list = (ids) => ids.flatMap((id, i) => [i ? ', ' : '', link(id)]);
+    const names = item.about.map((s) => model.people.find((p) => p.subject_id === s)?.name ?? 'an erased person');
+    const children = model.items.filter((i) => i.parents.includes(item.id)).map((i) => i.id);
+    const readers = [...new Set((report ?? []).flatMap((r) => r.exposure.filter((e) => e.item === item.id).map((e) => e.agent)))];
+    return [
+      h('button', { type: 'button', class: 'close', onclick: onClose }, 'Back'),
+      h('h2', {}, kindOf(item)),
+      item.state === 'washed'
+        ? h('p', {}, 'Deleted. The blank sheet marks where it hung; Meko no longer returns it.')
+        : [
+            h('h3', {}, item.state === 'sealed' ? 'What a reader gets now' : 'What a reader gets'),
+            h('p', { class: 'quote' }, item.shown || 'Nothing: the key for this draft was destroyed.'),
+            h('h3', {}, 'What Meko actually holds'),
+            h('p', { class: 'stored' }, item.stored.length > 420 ? `${item.stored.slice(0, 420)}…` : item.stored),
+          ],
+      h(
+        'dl',
+        {},
+        [
+          ['About', names.length ? names.join(', ') : 'no one declared'],
+          ['Written by', item.role === 'brand' ? 'the brand' : `${item.agent} agent`],
+          ['Made from', item.parents.length ? list(item.parents) : 'nothing earlier'],
+          ['Used to make', children.length ? list(children) : 'nothing'],
+          ['Read by', readers.length ? readers.join(', ') : null],
+          ['Id', item.id],
+        ]
+          .filter(([, v]) => v !== null)
+          .map(([k, v]) => [h('dt', {}, k), h('dd', {}, v)]),
+      ),
+    ];
+  }
+}
