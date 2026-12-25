@@ -232,6 +232,25 @@ export class UI {
     node.classList.toggle('broken', !result.valid);
   }
 
+  /** The backend's account of one item, added under its reading panel. Text only. */
+  why(node, data) {
+    const names = (list) => list.map((i) => `${i.store} ${shortId(i.id)}${i.deleted ? ' (deleted)' : ''}`).join(', ') || 'nothing';
+    const readers = [...new Set(data.read_by.map((r) => `${r.agent} (${r.via})`))];
+    const said = data.erasure.flatMap((e) => e.because);
+    node.replaceChildren(
+      h('h3', {}, 'Why it is as it is'),
+      h('p', {}, `Written by the ${data.agent} agent. Made from: ${names(data.made_from)}. Used to make: ${names(data.used_to_make)}.`),
+      h('p', {}, `Handed to: ${readers.length ? readers.join(', ') : 'no agent on record'}.`),
+      h('h3', {}, 'Erasure decisions'),
+      said.length ? h('ul', {}, said.map((s) => h('li', {}, s))) : h('p', {}, 'No erasure report names it: nothing has linked it to an erased person.'),
+      h('h3', {}, 'Decision trace in Meko'),
+      data.trace.length
+        ? h('ul', {}, data.trace.map((t) => h('li', {}, `${t.agent}: ${t.reasoning || 'no reasoning recorded'}${t.plan.length ? ` Plan: ${t.plan.join('; ')}` : ''}`)))
+        : h('p', {}, 'No conversation turns stand behind it.'),
+      ...data.unavailable.map((u) => h('p', {}, `${u}.`)),
+    );
+  }
+
   reading(item, model, report, { onPick, onClose }) {
     const byId = new Map(model.items.map((i) => [i.id, i]));
     const link = (id) => (byId.has(id) ? h('button', { type: 'button', class: 'link', onclick: () => onPick(id) }, `${kindOf(byId.get(id)).toLowerCase()} ${shortId(id)}`) : h('span', {}, shortId(id)));

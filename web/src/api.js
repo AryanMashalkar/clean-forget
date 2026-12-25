@@ -21,6 +21,7 @@ export const setToken = (t) => {
 
 const DOING = [
   [/^\/demo\/hall/, 'reading the room'],
+  [/^\/items\/[^/]+\/why/, 'reading why'],
   [/^\/demo\/reset/, 'opening a fresh room'],
   [/^\/demo\/probe/, 'searching for this person'],
   [/^\/demo\/pair/, 'opening the link'],

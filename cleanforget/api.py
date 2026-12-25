@@ -12,6 +12,7 @@ from .app import App
 from .gateway import LeakError, NotActive
 from .meko import MekoError
 from .vault import Shredded, Suppressed, _key_file
+from .why import why
 
 Text = Field(min_length=1, max_length=20_000)
 
@@ -132,6 +133,14 @@ def create_app(services: App | None = None) -> FastAPI:
     def attribute(item_id: str, body: AttributionIn):
         gw.attribute(customer(), "copy", item_id, body.subjects, body.about_no_one)
         return {"id": item_id}
+
+    @api.get("/items/{item_id}/why", dependencies=private)
+    def item_why(item_id: str):
+        """Who wrote and read an item, its lineage and decision trace, and why it was deleted or kept."""
+        found = why(svc, item_id)
+        if not found:
+            raise HTTPException(404, "no such item")
+        return found
 
     @api.get("/review", dependencies=private)
     def review():

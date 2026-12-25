@@ -383,6 +383,7 @@ function pick(id) {
   const item = ctx.model.items.find((i) => i.id === id);
   if (!item) return;
   if (innerWidth <= 860) $('#browse-box').open = false;
+  const why = h('div', { class: 'why', 'aria-live': 'polite' }, h('p', {}, 'Asking why…'));
   ui.panel(
     ...ui.reading(item, ctx.model, Object.values(ctx.hall.reports), {
       onPick: pick,
@@ -391,12 +392,23 @@ function pick(id) {
         ctx.view.shot({ kind: 'overview' }, 1.4).then(() => ctx.view.explore(true));
       },
     }),
+    why,
   );
+  loadWhy(id, why);
   ctx.view.shot({ kind: 'ids', ids: [id] }, 1.4).then(() => ctx.view.explore(true));
   $('#panel .close')?.focus({ preventScroll: true });
 }
 
 // -- controls -----------------------------------------------------------------------------------
+
+/** Its own quiet failure: the print stays readable if this does not load. */
+async function loadWhy(id, node) {
+  try {
+    ui.why(node, await ctx.api(`/items/${encodeURIComponent(id)}/why`));
+  } catch (error) {
+    node.replaceChildren(h('p', {}, error.message), h('button', { type: 'button', onclick: () => loadWhy(id, node) }, 'Try again'));
+  }
+}
 
 function togglePause() {
   if (!film.playing) return;

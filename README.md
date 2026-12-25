@@ -174,6 +174,15 @@ It never deletes anything by itself, it does not widen what is read (every recor
 flag more false alarms, and it has not been measured on real data. Learnings are assembled from a fixed list of
 words only, never from record text, identifiers or ids (tested).
 
+### Why is this item here?
+
+`GET /items/{id}/why`, and "Why" on a print in the web app, put together for one item: the agent that wrote
+it, who was handed it (the gateway's read log, and the ids Meko's call log lists for memory searches), what it
+was made from and what was made from it, the reasoning, plan and produced memories of the conversation turns
+behind it (Meko's REST conversation trace), and what each erasure report says about why it was deleted,
+shredded, kept or sent to a person. It shows stored text, so names stay tokens. Meko's call log holds no
+arguments (call contents are off by default), and a deleted conversation's trace goes with it.
+
 ## How it works
 
 ```
@@ -249,6 +258,7 @@ api -d '{"identifier":"9812345678"}' http://127.0.0.1:8099/erasures
 | --- | --- |
 | `POST /subjects` | Register identifiers (name, phone of 8+ digits, email, address with a house number, id of 6+ with a digit; `fresh_consent`); returns `subject_id` |
 | `POST /memories`, `/memories/{id}/promote`, `/memories/{id}/keep` | Remember (`subjects`, `parents`, `about_no_one`, `lesson`), promote, approve |
+| `GET /items/{id}/why` | Decision trace of one item: writer, readers, lineage, the turns' reasoning and plan from Meko, why an erasure deleted or kept it |
 | `GET /review`, `POST /items/{id}/attribute`, `GET /learnings` | What a person should look at |
 | `POST /conversations`, `/knowledge`, `/artifacts`; `GET /artifacts/{id}` | Other stores |
 | `POST /search` | Redacted `context_search`; hit ids can be used as `parents` |

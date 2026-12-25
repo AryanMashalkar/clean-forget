@@ -42,8 +42,18 @@ def test_web_room_pair_read_probe_and_serve(app, tmp_path):
     assert sum(p["leading"] for p in probe()) > 0
     assert client.post("/demo/probe", json={"subject_id": "s_nobody", "terms": ["x"]}).status_code == 404
 
+    before = client.get(f"/items/{note}/why").json()
+    assert before["made_from"][0]["id"] == talk and before["trace"][0]["reasoning"] == "preference"
+    assert person["name"] not in str(before) and before["erasure"] == []
+    assert TestClient(api).get(f"/items/{note}/why").status_code == 401
+    assert client.get("/items/nothing/why").status_code == 404
+    reads = app.db.one("SELECT count(*) AS n FROM reads")["n"]
+
     report = client.post("/erasures", json={"subject_id": sid}).json()
     assert report["status"] == "complete", report
+    after_why = client.get(f"/items/{note}/why").json()
+    assert after_why["deleted"] and after_why["erasure"][0]["because"][0].startswith("deleted: found by")
+    assert "trace with it" in after_why["unavailable"][0] and app.db.one("SELECT count(*) AS n FROM reads")["n"] == reads
     assert sum(p["leading"] for p in probe()) == 0
     after = client.get("/demo/hall").json()
     assert after["people"][0] == {"subject_id": sid, "status": "erased"}
