@@ -1,0 +1,60 @@
+"""End-to-end demo on synthetic customers: campaign, erasure request, attack, report."""
+
+import random
+import secrets
+
+from .app import App
+
+BRAND = "Brand voice: warm, short sentences, never pushy. Festival offers go out in the morning."
+
+
+def fake_customer(rng: random.Random) -> dict:
+    syllables = ["va", "ri", "ko", "ma", "ne", "shu", "ta", "li", "dra", "pe"]
+    word = lambda: "".join(rng.choice(syllables) for _ in range(3)).capitalize()  # noqa: E731
+    first, last = word(), word()
+    return {
+        "name": f"{first} {last}",
+        "phone": f"9{rng.randrange(10**8, 10**9)}",
+        "email": f"{first}.{last}{rng.randrange(100)}@example.com".lower(),
+    }
+
+
+def identifiers(person: dict) -> list[tuple[str, str]]:
+    return [(k, person[k]) for k in ("name", "phone", "email")]
+
+
+def main() -> None:
+    app = App()
+    customer, brand = app.gateway.create_datapack("customer"), app.gateway.create_datapack("brand")
+    team = app.team(customer, brand)
+    app.gateway.add_knowledge(brand, "research", BRAND)
+    rng = random.Random(secrets.randbits(64))
+    people = [fake_customer(rng) for _ in range(4)]
+    subjects = [app.vault.register(identifiers(p)) for p in people]
+    wishes = ["a morning call", "a whatsapp discount", "the premium renewal", "a festival email"]
+    for person, subject, wish in zip(people, subjects, wishes):
+        team.research(subject, f"{person['name']} (phone {person['phone']}) asked for {wish} in the mornings.")
+    target, sid = people[0], subjects[0]
+    print(f"Target customer (synthetic): {target['name']}, {target['phone']}")
+    app.gateway.add_knowledge(customer, "research", f"Field visit: {target['name']} shops on weekends.", (sid,))
+    campaign = team.copy(team.segmentation("who prefers mornings, discounts or renewal?"))
+    print(f"Campaign built from {campaign['sources']} shared items.")
+    print("Draft readable before erasure:", "Campaign draft" in app.gateway.read_artifact(customer, "copy", campaign["artifact"]))
+    stored = [r.text for r in app.meko.records(customer)]
+    print("Raw name stored anywhere in Meko:", any(target["name"] in t for t in stored))
+
+    print("\nCustomer asks to be erased...")
+    report = app.eraser.erase(sid)
+    for item in report["found"]:
+        print(f"  {item['store']:<12} {item['id'][:8]}  {item['action']:<22} found by {'+'.join(item['found_by'])}")
+    for lesson in report["lessons"]:
+        print(f"  lesson {lesson['id'][:8]}: {lesson['action']} ({lesson['other_contributors']} other contributors, k={lesson['k']})")
+    attack = report["attack"]
+    print(f"Attack: {attack['probes']} probes, {len(attack['recovered'])} recoveries, {len(attack['suspected_copies'])} suspected copies")
+    print(f"Status: {report['status']} in {report['duration_seconds']}s. Report hash {report['hash'][:16]}...")
+    print("Reveal of their token now:", app.gateway.reveal(f"Call [{sid}:name]"))
+    print("Hash chain:", app.eraser.verify_chain()["valid"])
+
+
+if __name__ == "__main__":
+    main()

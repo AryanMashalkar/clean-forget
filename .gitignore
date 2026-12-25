@@ -1,0 +1,9 @@
+.venv/
+.secrets/
+.data/
+.env
+*.token
+*.key
+*.db*
+__pycache__/
+.pytest_cache/

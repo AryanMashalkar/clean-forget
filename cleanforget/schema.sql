@@ -1,0 +1,48 @@
+CREATE TABLE IF NOT EXISTS subjects (
+  id          text PRIMARY KEY,
+  wrapped_key bytea,                      -- NULL once shredded
+  status      text NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'erasing', 'erased')),
+  created_at  timestamptz NOT NULL DEFAULT now(),
+  erased_at   timestamptz
+);
+CREATE TABLE IF NOT EXISTS identifiers (
+  subject_id text NOT NULL REFERENCES subjects(id),
+  kind       text NOT NULL,
+  ciphertext bytea NOT NULL               -- AES-GCM under the subject's key
+);
+-- Keyed hashes of erased identifiers, so that they cannot be written back later.
+CREATE TABLE IF NOT EXISTS suppression (mac bytea PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS datapacks (
+  id   text PRIMARY KEY,
+  role text NOT NULL CHECK (role IN ('customer', 'brand'))
+);
+CREATE TABLE IF NOT EXISTS items (
+  meko_id      text NOT NULL,
+  datapack_id  text NOT NULL REFERENCES datapacks(id),
+  kind         text NOT NULL,             -- memory | promoted | conversation | knowledge | artifact
+  agent_id     text NOT NULL,
+  is_lesson    boolean NOT NULL DEFAULT false,
+  content_hash text,                      -- artifacts only
+  deleted_at   timestamptz,
+  PRIMARY KEY (datapack_id, meko_id)
+);
+CREATE TABLE IF NOT EXISTS item_subjects (
+  datapack_id text NOT NULL,
+  meko_id     text NOT NULL,
+  subject_id  text NOT NULL REFERENCES subjects(id),
+  PRIMARY KEY (datapack_id, meko_id, subject_id),
+  FOREIGN KEY (datapack_id, meko_id) REFERENCES items
+);
+CREATE TABLE IF NOT EXISTS item_parents (
+  datapack_id text NOT NULL,
+  meko_id     text NOT NULL,
+  parent_id   text NOT NULL,
+  PRIMARY KEY (datapack_id, meko_id, parent_id)
+);
+CREATE TABLE IF NOT EXISTS reports (
+  seq        bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  subject_id text NOT NULL UNIQUE REFERENCES subjects(id),
+  body       text NOT NULL,               -- canonical JSON, the bytes that are hashed
+  prev_hash  text NOT NULL,
+  hash       text NOT NULL
+);

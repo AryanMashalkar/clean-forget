@@ -1,0 +1,171 @@
+"""A small client for Meko's MCP tools (/mcp) and REST API (/api/v1)."""
+
+import base64
+import io
+import json
+import time
+import zipfile
+from dataclasses import dataclass
+from pathlib import Path
+
+import httpx
+
+
+class MekoError(RuntimeError):
+    """A failed Meko call. The message carries the error code only, never the arguments."""
+
+
+@dataclass
+class Record:
+    """One stored thing, as found in a datapack export."""
+
+    store: str  # memory | promoted | conversation | knowledge | artifact
+    id: str
+    text: str
+    agent_id: str = ""
+
+
+class Meko:
+    def __init__(self, url: str, token_file: Path):
+        token = Path(token_file).read_text().strip()
+        # trust_env=False: Meko is local; never send its token through an HTTP proxy.
+        self.http = httpx.Client(
+            base_url=url, headers={"Authorization": f"Bearer {token}"}, timeout=90, trust_env=False
+        )
+
+    # -- transport ---------------------------------------------------------------------------
+
+    def call(self, tool: str, *, unrecorded: bool = False, **args):
+        """Call an MCP tool. unrecorded=True keeps a search's text out of Context Gaps."""
+        headers = {"Accept": "application/json, text/event-stream"}
+        if unrecorded:
+            # Meko does not record the searches of a client with this header (docs/api.md).
+            headers["X-Meko-Client"] = "kode"
+        body = {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": tool, "arguments": args},
+        }
+        response = self.http.post("/mcp", json=body, headers=headers)
+        response.raise_for_status()
+        data = response.json()
+        if "error" in data:
+            raise MekoError(f"{tool}: rpc error {data['error'].get('code')}")
+        text = data["result"]["content"][0]["text"]
+        try:
+            reply = json.loads(text)
+        except json.JSONDecodeError:
+            raise MekoError(f"{tool}: unexpected reply") from None
+        if data["result"].get("isError") or (isinstance(reply, dict) and "error" in reply):
+            code = reply.get("error") if isinstance(reply, dict) else "error"
+            raise MekoError(f"{tool}: {code}")
+        return reply
+
+    def rest(self, method: str, path: str, *, missing_ok: bool = False, **kwargs) -> httpx.Response:
+        response = self.http.request(method, "/api/v1" + path, **kwargs)
+        if response.status_code == 404 and missing_ok:
+            return response
+        if response.is_error:
+            raise MekoError(f"{method} {path.split('?')[0]}: HTTP {response.status_code}")
+        return response
+
+    # -- the few multi-step operations --------------------------------------------------------
+
+    def create_datapack(self, name: str, conversation_id: str) -> str:
+        return self.call("datapack_create", conversation_id=conversation_id, name=name)["datapack_id"]
+
+    def upload_document(self, datapack: str, conversation: str, path: Path, timeout: float = 60) -> str:
+        """Upload a knowledge file, wait until it is indexed, and return its document id."""
+        reply = self.call(
+            "knowledgebase_upload_file", datapack_id=datapack, conversation_id=conversation, path=str(path)
+        )
+        key = reply["document_key"]
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            docs = self.rest("GET", f"/datapacks/{datapack}/knowledge-bases/documents").json()
+            for doc in docs["data"]["items"]:
+                if doc["document_name"] == key:
+                    if doc["status"] == "COMPLETED":
+                        return doc["id"]
+                    if doc["status"] == "FAILED":
+                        raise MekoError("knowledge upload: indexing failed")
+            time.sleep(0.2)
+        raise MekoError("knowledge upload: indexing timed out")
+
+    def export(self, datapack: str) -> dict[str, bytes]:
+        """Every file of a datapack export: the independent view of what Meko still holds."""
+        data = self.rest("GET", f"/datapacks/{datapack}/export").content
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            return {name: archive.read(name) for name in archive.namelist()}
+
+    def records(self, datapack: str) -> list[Record]:
+        files = self.export(datapack)
+
+        def rows(name: str) -> list[dict]:
+            return [json.loads(line) for line in files.get(name, b"").decode().splitlines() if line]
+
+        out: list[Record] = []
+        for store, name in (("memory", "memories.jsonl"), ("promoted", "collective_memories.jsonl")):
+            for row in rows(name):
+                row.pop("embedding", None)
+                out.append(Record(store, row["id"], json.dumps(row, ensure_ascii=False), row.get("agent_id", "")))
+        for row in rows("conversations.jsonl"):
+            out.append(
+                Record("conversation", row["id"], json.dumps(row, ensure_ascii=False), row.get("agent_id", ""))
+            )
+        for row in rows("knowledge.jsonl"):
+            doc_id = row.get("document_id") or row.get("id")
+            if not doc_id:
+                continue
+            for chunk in row.get("chunks", []):
+                chunk.pop("embedding", None)
+            body = files.get(row.get("path", ""), b"").decode(errors="replace")
+            out.append(Record("knowledge", doc_id, json.dumps(row, ensure_ascii=False) + "\n" + body))
+        for row in rows("artifacts.jsonl"):
+            body = files.get(row["path"], b"").decode(errors="replace")
+            out.append(Record("artifact", row["id"], row["filename"] + "\n" + body))
+        return out
+
+    def get_artifact(self, datapack: str, conversation: str, content_hash: str) -> bytes:
+        reply = self.call(
+            "artifact_get", datapack_id=datapack, conversation_id=conversation, content_hash=content_hash
+        )
+        return base64.b64decode(reply["content_base64"])
+
+    def delete(self, datapack: str, record: Record, conversation: str) -> bool:
+        """Delete one record. False when this Meko build has no way to delete that kind."""
+        if record.store == "memory":
+            self.rest("DELETE", f"/memories/{record.id}?datapack_id={datapack}", missing_ok=True)
+        elif record.store == "promoted":
+            self.rest("DELETE", f"/promoted-memories/{record.id}?datapack_id={datapack}", missing_ok=True)
+        elif record.store == "knowledge":
+            self.rest("DELETE", f"/datapacks/{datapack}/knowledge-bases/documents/{record.id}", missing_ok=True)
+        elif record.store == "conversation":
+            self.call(
+                "conversation_delete",
+                datapack_id=datapack,
+                agent_id=record.agent_id,
+                conversation_id=record.id,
+            )
+        else:
+            return False
+        return True
+
+    def questions(self, datapack: str) -> list[dict]:
+        """Context Gaps: poorly answered searches, which hold the query text."""
+        out, params = [], {"state": "all"}
+        while True:
+            data = self.rest("GET", f"/datapacks/{datapack}/questions", params=params).json()["data"]
+            out += data["questions"]
+            if not data["more"] or not data["questions"]:
+                return out
+            last = data["questions"][-1]
+            params = {"state": "all", "after": last["last_at"], "after_key": last["key"]}
+
+    def forget_asks(self, datapack: str, conversation: str) -> int:
+        reply = self.rest(
+            "DELETE", f"/datapacks/{datapack}/questions/asks", params={"conversation_id": conversation}
+        )
+        return reply.json()["data"]["deleted"]
+
