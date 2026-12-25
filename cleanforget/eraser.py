@@ -23,6 +23,9 @@ LIMITATIONS = [
     "'complete' means: nothing linked by lineage or token, or matching a registered identifier or name "
     "word, was found. Personal facts written with none of these (a paraphrase, a nickname, a misspelt "
     "name) cannot be detected.",
+    "'exposure' lists what agents were handed through the gateway or what Meko's call log names (memory "
+    "searches, kept 90 days). Reads made straight against Meko's other tools, and what an agent did with "
+    "the text afterwards, are not in it.",
 ]
 
 
@@ -58,7 +61,7 @@ class Eraser:
     def _load(self, subject: str) -> dict:
         row = self.db.one("SELECT state FROM journal WHERE subject_id = %s", (subject,))
         return row["state"] if row else {
-            "report_id": str(uuid.uuid4()), "found": {}, "history": [], "prints": [], "lessons": {}, "queries": 0,
+            "report_id": str(uuid.uuid4()), "found": {}, "exposure": {}, "history": [], "prints": [], "lessons": {}, "queries": 0,
         }
 
     def _save(self, subject: str, state: dict) -> None:
@@ -83,6 +86,8 @@ class Eraser:
             except MekoGone:
                 missing.append(datapack)
         self._discover(subject, identifiers, records, own, state)
+        for datapack in records:
+            self._exposure(datapack, state)
         self._save(subject, state)  # before anything is deleted
         for datapack in records:
             self._delete(datapack, subject, identifiers, records[datapack], state)
@@ -122,6 +127,7 @@ class Eraser:
             "erased_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "status": status,
             "found": list(state["found"].values()),
+            "exposure": sorted(state.get("exposure", {}).values(), key=lambda e: (e["agent"], e["item"])),
             "lessons": list(state["lessons"].values()),
             "not_deletable": not_deletable,
             "needs_review": review,
@@ -178,6 +184,32 @@ class Eraser:
                     if note not in state["history"]:
                         state["history"].append(note)
         state["prints"] = sorted(prints - boilerplate)
+
+    def _exposure(self, datapack, state) -> None:
+        """Which agents were handed one of the found items: from Meko's call log and the gateway's own."""
+        stores = {e["id"]: e["store"] for e in state["found"].values() if e["datapack"] == datapack}
+        seen = [
+            (call["agent_id"], item, "meko call log: " + call["tool"], call["at"][:19])
+            for call in self.meko.calls(datapack)
+            for step in call.get("steps") or []
+            for item in step.get("ids") or []
+        ]
+        seen += [
+            (r["agent_id"], r["meko_id"], "gateway", r["at"].astimezone(timezone.utc).isoformat()[:19])
+            for r in self.db.all("SELECT * FROM reads WHERE datapack_id = %s", (datapack,))
+        ]
+        exposure = state.setdefault("exposure", {})
+        for agent, item, via, at in sorted(seen, key=lambda s: s[3]):
+            if item not in stores or agent in ("eraser", "attacker"):
+                continue
+            entry = exposure.setdefault(
+                f"{datapack}/{agent}/{item}",
+                {"agent": agent, "datapack": datapack, "item": item, "store": stores[item],
+                 "via": [], "first_seen": at, "last_seen": at},
+            )
+            entry["first_seen"], entry["last_seen"] = min(entry["first_seen"], at), max(entry["last_seen"], at)
+            if via not in entry["via"]:
+                entry["via"].append(via)
 
     def _delete(self, datapack, subject, identifiers, records, state) -> None:
         present = {(r.store, r.id): r for r in records}

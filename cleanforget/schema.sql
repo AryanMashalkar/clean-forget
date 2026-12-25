@@ -59,3 +59,10 @@ CREATE TABLE IF NOT EXISTS journal (
   subject_id text PRIMARY KEY REFERENCES subjects(id),
   state      jsonb NOT NULL
 );
+-- What the gateway handed to which agent. Meko's call log names only the memories a search returned.
+CREATE TABLE IF NOT EXISTS reads (
+  datapack_id text NOT NULL,
+  meko_id     text NOT NULL,
+  agent_id    text NOT NULL,
+  at          timestamptz NOT NULL DEFAULT now()
+);

@@ -198,6 +198,11 @@ class Meko:
             last = data["questions"][-1]
             params = {"state": "all", "after": last["last_at"], "after_key": last["key"]}
 
+    def calls(self, datapack: str) -> list[dict]:
+        """Meko's call log, from the export: one row per tool call, with the memory ids a search returned."""
+        lines = self.export(datapack).get("call_log.jsonl", b"").decode().splitlines()
+        return [json.loads(line) for line in lines if line]
+
     def forget_asks(self, datapack: str, conversation: str) -> int:
         reply = self.rest(
             "DELETE", f"/datapacks/{datapack}/questions/asks", params={"conversation_id": conversation}

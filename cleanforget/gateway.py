@@ -67,7 +67,7 @@ class Gateway:
             else:
                 raise MekoError("datapack_delete: the datapack is still there")
             with self.db.connect() as conn:
-                for table in ("weak_mentions", "item_parents", "item_subjects", "items"):
+                for table in ("reads", "weak_mentions", "item_parents", "item_subjects", "items"):
                     conn.execute(f"DELETE FROM {table} WHERE datapack_id = %s", (datapack,))
                 conn.execute("DELETE FROM datapacks WHERE id = %s", (datapack,))
             self._threads = {k: v for k, v in self._threads.items() if k[0] != datapack}
@@ -257,6 +257,7 @@ class Gateway:
         if not row:
             raise ValueError("unknown artifact")
         data = self.meko.get_artifact(datapack, self.thread(datapack, agent), row["content_hash"])
+        self._seen(datapack, agent, artifact_id)
         if not data.startswith(ARTIFACT_MAGIC.encode()):
             return data.decode()
         subjects = self.db.all(
@@ -284,4 +285,27 @@ class Gateway:
         for r in conversation.get("hits") or []:
             hits.append({"source": "conversation", "id": r["conversation_id"], "text": r["content"]})
         self.token_savings = reply.get("token_savings", {})
+        for hit in hits:
+            self._seen(datapack, agent, hit["id"])
         return hits
+
+    def _seen(self, datapack: str, agent: str, meko_id: str) -> None:
+        self.db.run("INSERT INTO reads (datapack_id, meko_id, agent_id) VALUES (%s, %s, %s)", (datapack, meko_id, agent))
+
+    @_locked
+    def memory(self, datapack, agent, meko_id) -> str:
+        """One memory's text, by id."""
+        self._require_parents(datapack, [meko_id])
+        reply = self.meko.call(
+            "memory_get_by_id", datapack_id=datapack, conversation_id=self.thread(datapack, agent), memory_id=meko_id
+        )
+        self._seen(datapack, agent, meko_id)
+        return reply["memory"]
+
+    @_locked
+    def trace(self, datapack, agent, conversation_id) -> list[dict]:
+        """Another agent's decision trace: its turns with their reasoning and plan."""
+        self._require_parents(datapack, [conversation_id])
+        reply = self.meko.rest("GET", f"/datapacks/{datapack}/conversations/{conversation_id}").json()
+        self._seen(datapack, agent, conversation_id)
+        return reply["data"]["conversation"]["thread"]

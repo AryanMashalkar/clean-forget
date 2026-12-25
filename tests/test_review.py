@@ -338,3 +338,21 @@ def test_run_together_name_as_whole_words_is_still_found():
         assert pii.strength(text, name) == "strong", text
     assert pii.strength("Kiran sent it", name) == "weak"
     assert pii.strength("ring 982/301/2345", [("phone", "9823012345")]) == "strong"
+
+
+# R2-1 -- who was handed this person's data, from Meko's call log and the gateway
+def test_report_says_which_agents_saw_them(app, world):
+    sid, note = world.sid, world.notes[world.sid]
+    trace = world.team.segmentation("who asked for a morning call about renewal before noon?")
+    (turn,) = app.gateway.trace(world.customer, "research", trace)
+    assert turn["reasoning"] and turn["plan"]
+    campaign = world.team.copy(trace)
+    assert campaign["sources"] >= 1
+    report = app.eraser.erase(sid)
+    seen = {(e["agent"], e["item"]): e["via"] for e in report["exposure"]}
+    assert {"meko call log: context_search", "gateway"} <= set(seen["segmentation", note["memory"]])
+    assert seen["copy", note["memory"]] == ["gateway"]
+    assert {"segmentation", "copy"} <= {agent for agent, _ in seen}
+    assert not {"eraser", "attacker"} & {agent for agent, _ in seen}
+    # The trace was built from their note, so it goes with it.
+    assert trace in {f["id"] for f in report["found"]} and trace not in held(app, world.customer)

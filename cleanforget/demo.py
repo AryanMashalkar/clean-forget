@@ -54,6 +54,8 @@ def main() -> None:
     for lesson in report["lessons"]:
         print(f"  lesson {lesson['id'][:8]}: {lesson['action']} ({lesson['other_contributors']} other contributors, k={lesson['k']})")
     attack = report["attack"]
+    for seen in sorted({(e["agent"], e["item"][:8], e["store"]) for e in report["exposure"]}):
+        print("  seen by {:<13} {} {}".format(*seen))
     print(f"Attack: {attack['probes']} probes, {len(attack['recovered'])} recoveries, {len(attack['suspected_copies'])} suspected copies")
     print(f"Status: {report['status']} in {report['duration_seconds']}s. Report hash {report['hash'][:16]}...")
     print("Reveal of their token now:", app.gateway.reveal(f"Call [{sid}:name]"))
