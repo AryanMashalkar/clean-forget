@@ -158,6 +158,22 @@ stand-in server, **not against a real model**.
   `meko memory-extractor use claude`. The report records whether it was on. It would send turns (tokens,
   not identifiers, for registered people) to the model provider.
 
+### The eraser's self-learning loop
+
+After each erasure the eraser writes a memory in Meko (datapack `cf-erasure-playbook`, `CF_PLAYBOOK` to rename,
+`off` to disable): which kinds of store held the person's data, how each was found (lineage, token,
+identifier, source turn), how records had been derived from each other, and which stores held data with no
+recorded link. When a person deletes a record at review, that is written too. The next erasure retrieves these
+with a filtered `memory_search` before it looks, and in the stores they name it lowers its wording sweep's bar
+(cosine 0.55 to 0.45; shared words 60% to 40%). The report's `learned` says what was retrieved, where it looked
+wider and how many records were flagged only because of that.
+
+The effect is narrow, and is this: in `tests/test_learning.py` an unlinked note sharing half the words of the
+erased person's note is missed by a first erasure, and sent to a person by one that follows a confirmed miss.
+It never deletes anything by itself, it does not widen what is read (every record already is), it will also
+flag more false alarms, and it has not been measured on real data. Learnings are assembled from a fixed list of
+words only, never from record text, identifiers or ids (tested).
+
 ## How it works
 
 ```

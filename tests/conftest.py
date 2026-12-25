@@ -18,9 +18,12 @@ def app(tmp_path, monkeypatch):
     for name in ("CF_LLM_URL", "CF_LLM_API_KEY"):
         monkeypatch.delenv(name, raising=False)
     url = fresh_url(test_database_url(), "t")
-    services = App(Config(database_url=url, secrets_dir=Path(tmp_path)))
+    # A learnings datapack per test, so that no test learns from another.
+    playbook = f"cf-test-playbook-{secrets.token_hex(6)}"
+    services = App(Config(database_url=url, secrets_dir=Path(tmp_path), playbook=playbook))
     yield services
-    for datapack in services.db.datapacks():
+    learnt = [services.eraser.playbook._id] if services.eraser.playbook._id else []
+    for datapack in services.db.datapacks() + learnt:
         try:
             services.meko.call("datapack_delete", datapack_id=datapack, conversation_id="0" * 32)
         except MekoError:

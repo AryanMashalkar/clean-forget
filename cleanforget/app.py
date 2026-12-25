@@ -7,6 +7,7 @@ from .eraser import Eraser
 from .gateway import Gateway
 from .llm import from_env
 from .meko import Meko
+from .playbook import Playbook
 from .vault import Vault
 
 
@@ -18,7 +19,8 @@ class App:
         self.meko = Meko(self.config.meko_url, self.config.meko_token_file)
         self.gateway = Gateway(self.db, self.vault, self.meko)
         self.llm = from_env()
-        self.eraser = Eraser(self.gateway, self.llm, self.config.k_threshold)
+        self.eraser = Eraser(self.gateway, self.llm, self.config.k_threshold,
+                             Playbook(self.meko, self.config.playbook))
 
     def datapack(self, role: str) -> str:
         """The customer or brand datapack, created on first use."""

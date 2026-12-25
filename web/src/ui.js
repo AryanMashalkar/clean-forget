@@ -209,6 +209,7 @@ export class UI {
           row('Waiting for a person', String(open)),
           row('Had read it', agents.length ? agents.join(', ') : 'no agent'),
           row('Took', `${report.duration_seconds} s`),
+          report.learned?.widen.length > 0 && row('Looked wider in', `${report.learned.widen.join(', ')} (learnt from earlier erasures; ${plural(report.learned.extra_for_review, 'extra record')} flagged)`),
         ),
         left.length > 0 && [h('h3', {}, 'Still open'), h('ul', { class: 'open' }, left.map((l) => h('li', {}, l)))],
         report.reviews?.length > 0 && h('p', {}, `Decided by a person: ${report.reviews.map((r) => `${r.decision} ${shortId(r.id)}`).join(', ')}.`),

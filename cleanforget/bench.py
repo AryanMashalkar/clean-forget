@@ -149,7 +149,8 @@ def run(subjects: int, erase: int, seed: int) -> str:
     people = [fake_customer(rng) for _ in range(subjects)]
     base = Config()
     with tempfile.TemporaryDirectory() as folder:
-        app = App(Config(database_url=fresh_url(base.database_url, "bench"), secrets_dir=Path(folder)))
+        app = App(Config(database_url=fresh_url(base.database_url, "bench"), secrets_dir=Path(folder),
+                         playbook="off"))  # reproducible: nothing learnt from earlier runs
         clean = app.gateway.create_datapack("customer")
         naive = app.meko.create_datapack(f"cf-naive-{uuid.uuid4().hex[:8]}", uuid.uuid4().hex)
         try:

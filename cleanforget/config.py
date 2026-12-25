@@ -36,6 +36,8 @@ class Config:
         default_factory=lambda: _env("CF_DATABASE_URL", _database())
     )
     secrets_dir: Path = field(default_factory=lambda: Path(_env("CF_SECRETS_DIR", str(ROOT / ".secrets"))))
+    # The Meko datapack that keeps what erasures have learnt ("off" to learn nothing).
+    playbook: str = field(default_factory=lambda: _env("CF_PLAYBOOK", "cf-erasure-playbook"))
     # Keep keyed hashes of erased identifiers, to stop them being written back.
     suppression: bool = field(default_factory=lambda: _env("CF_SUPPRESSION", "on") != "off")
     # Distinct contributors a lesson needs to outlive one of them being erased.

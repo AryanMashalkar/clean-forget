@@ -13,6 +13,7 @@ from . import pii
 from .attacker import attack, record_shingles
 from .gateway import Gateway, LeakError, NotActive
 from .meko import MekoGone, Record
+from .playbook import Playbook
 
 GENESIS = "0" * 64
 # Share of an erased text's content words found in a conversation or artifact from which it needs a look:
@@ -22,6 +23,9 @@ _COMMON = frozenset("about after also asked before been from have into more note
                     "wants were when will with would your".split())
 # Cosine similarity (Meko's embedder) from which an item reads enough like an erased one to need a look.
 NEAR = 0.55
+# The lower bars for a store an earlier erasure taught us to look at harder (see playbook.py).
+WIDE_NEAR, WIDE_OVERLAP = 0.45, 0.4
+WIDENED = ", flagged only because an earlier erasure taught the eraser to look wider here"
 LIMITATIONS = [
     "Backups, PostgreSQL WAL, filesystem free space (including SQLite free pages in Meko) and any "
     "LLM provider logs are not covered; this report does not claim their deletion.",
@@ -69,8 +73,9 @@ def theirs_turns(records, lineage, subject, identifiers, excused=frozenset()) ->
 
 
 class Eraser:
-    def __init__(self, gateway: Gateway, llm, k_threshold: int = 3):
+    def __init__(self, gateway: Gateway, llm, k_threshold: int = 3, playbook: Playbook | None = None):
         self.gw, self.llm, self.k = gateway, llm, k_threshold
+        self.playbook = playbook or Playbook(gateway.meko, "off")
         self.db, self.vault, self.meko = gateway.db, gateway.vault, gateway.meko
 
     def erase(self, subject: str) -> dict:
@@ -121,6 +126,8 @@ class Eraser:
         identifiers = [(k, v) for _, k, v in self.vault.live(subject)]
         own = {_sha(r["body"]) for r in self.db.all("SELECT body FROM reports")}
         state = self._load(subject)
+        if "learned" not in state:  # before looking: what did earlier erasures teach?
+            state["learned"] = self.playbook.read()
         records, missing = {}, []
         for datapack in self.db.datapacks():
             try:
@@ -174,13 +181,27 @@ class Eraser:
             "datapacks_missing": missing,  # not verified: Meko no longer has them
             "context_gap_queries_deleted": state["queries"],
             "memory_extractor": self.meko.extractor(),
+            "learned": {**state["learned"], "extra_for_review": sum(r["why"].endswith(WIDENED) for r in review)},
             "attack": result,
             "duration_seconds": round(time.monotonic() - started, 3),
             "limitations": LIMITATIONS,
             "key": "destroyed: tokens for this subject, and the artifacts marked shredded, can no longer be resolved",
         }
         report["status"] = self._status(report)
-        return self._seal(subject, report)
+        sealed = self._seal(subject, report)
+        self._learn(report)
+        return sealed
+
+    def _learn(self, report: dict) -> None:
+        """Record in Meko where this person's data was: kinds only, nothing about them."""
+        derived = set()
+        for entry in report["found"]:
+            rows = self.db.all(
+                "SELECT i.kind FROM item_parents p JOIN items i ON i.meko_id = p.parent_id "
+                "WHERE p.datapack_id = %s AND p.meko_id = %s", (entry["datapack"], entry["id"])
+            )
+            derived |= {(r["kind"], entry["store"]) for r in rows}
+        self.playbook.observe([(e["store"], tuple(e["found_by"])) for e in report["found"]], derived)
 
     @staticmethod
     def _status(report: dict) -> str:
@@ -306,6 +327,18 @@ class Eraser:
         # Lessons are compared all the same: they stay, and are where a paraphrase would hide.
         lessons = self._lessons(datapack)
         skip = (found | others) - lessons
+        widen = set(state["learned"]["widen"])
+        wider = state.setdefault("wider", [])  # flagged only because of a learning
+
+        def passes(store, key, score, bar, low) -> bool:
+            if score >= bar:
+                return True
+            if store in widen and score >= low:
+                if key not in wider:
+                    wider.append(key)
+                return True
+            return False
+
         conversation = uuid.uuid4().hex
         near = state.setdefault("near", {})
         others_text = [r for r in records if r.store in ("conversation", "artifact") and r.id not in skip]
@@ -313,8 +346,11 @@ class Eraser:
             mine_words = _content(text)
             for record in others_text:
                 shared = mine_words & _content(" ".join(record.human))
-                if len(shared) >= 3 and len(shared) >= OVERLAP * len(mine_words):
-                    state.setdefault("overlap", {})[f"{datapack}/{record.id}"] = round(len(shared) / len(mine_words), 2)
+                key = f"{datapack}/{record.id}"
+                share = len(shared) / len(mine_words) if len(shared) >= 3 else 0
+                if passes(record.store, key, share, OVERLAP, WIDE_OVERLAP):
+                    overlap = state.setdefault("overlap", {})
+                    overlap[key] = max(round(share, 2), overlap.get(key, 0))
             for tool, extra in (("memory_search", {"agent_id": "eraser"}), ("knowledgebase_search", {})):
                 hits = self.meko.call(
                     tool, unrecorded=True, datapack_id=datapack, conversation_id=conversation, query=text, **extra
@@ -322,11 +358,13 @@ class Eraser:
                 for hit in hits:
                     if tool == "memory_search":
                         item, score = hit["id"], hit.get("raw_similarity_score", hit.get("score", 0))
+                        store = "memory"
                     else:
                         promoted = (hit.get("metadata_filters") or {}).get("memory_id")
                         item, score = promoted or hit["document_id"], 1 - hit.get("distance", 1)
-                    if score >= NEAR and item not in skip:
-                        key = f"{datapack}/{item}"
+                        store = "promoted" if promoted else "knowledge"
+                    key = f"{datapack}/{item}"
+                    if item not in skip and passes(store, key, score, NEAR, WIDE_NEAR):
                         near[key] = max(round(score, 3), near.get(key, 0))
 
     def _exposure(self, datapack, state) -> None:
@@ -427,10 +465,16 @@ class Eraser:
                 review.append({**entry, "why": "holds one word of the name, or their address or id: may be about them"})
             elif f"{datapack}/{record.id}" in state.get("near", {}):
                 score = state["near"][f"{datapack}/{record.id}"]
-                review.append({**entry, "why": f"reads much like erased text (similarity {score})"})
+                why = f"reads much like erased text (similarity {score})"
+                if score < NEAR:
+                    why = f"reads somewhat like erased text (similarity {score}){WIDENED}"
+                review.append({**entry, "why": why})
             elif f"{datapack}/{record.id}" in state.get("overlap", {}):
                 share = state["overlap"][f"{datapack}/{record.id}"]
-                review.append({**entry, "why": f"reads much like erased text (shares {share:.0%} of its words)"})
+                why = f"reads much like erased text (shares {share:.0%} of its words)"
+                if f"{datapack}/{record.id}" in state.get("wider", []) and share < OVERLAP:
+                    why = f"reads somewhat like erased text (shares {share:.0%} of its words){WIDENED}"
+                review.append({**entry, "why": why})
             elif record.id in undeclared:
                 review.append({**entry, "why": "written without saying whom it is about"})
         return left, review
@@ -565,6 +609,8 @@ class Eraser:
             with self.db.connect() as conn:
                 sealed = self._append(conn, subject, report)
             self._file_report(subject)
+            if decision == "delete":
+                self.playbook.confirmed(entry.get("store") or entry.get("where"))
             return {**report, **sealed}
 
     def _remove(self, subject: str, datapack: str, item: str) -> list[dict]:
