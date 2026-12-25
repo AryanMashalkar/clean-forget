@@ -40,8 +40,13 @@ def why(app, item_id: str) -> dict | None:
         for call in meko.calls(datapack):
             if any(item_id in (step.get("ids") or []) for step in call.get("steps") or []):
                 readers.append({"agent": call["agent_id"], "via": "meko call log: " + call["tool"], "at": call["at"]})
-        # The item's own turns if it is a conversation, and those of the conversations it was made from.
-        for talk in [row, *parents]:
+        # The item's own turns if it is a conversation, those of the conversations it was made from, and
+        # those made from it or from the same records (the segmentation agent's choice of notes).
+        chosen = db.all(
+            "SELECT DISTINCT i.* FROM item_parents p JOIN items i ON i.meko_id = p.meko_id AND i.datapack_id = p.datapack_id "
+            "WHERE i.kind = 'conversation' AND p.parent_id = ANY(%s)", ([item_id, *(p["meko_id"] for p in parents)],)
+        )
+        for talk in {t["meko_id"]: t for t in [row, *parents, *chosen]}.values():
             if talk["kind"] != "conversation":
                 continue
             reply = meko.rest("GET", f"/datapacks/{talk['datapack_id']}/conversations/{talk['meko_id']}", missing_ok=True)

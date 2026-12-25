@@ -243,10 +243,10 @@ export class UI {
       h('p', {}, `Handed to: ${readers.length ? readers.join(', ') : 'no agent on record'}.`),
       h('h3', {}, 'Erasure decisions'),
       said.length ? h('ul', {}, said.map((s) => h('li', {}, s))) : h('p', {}, 'No erasure report names it: nothing has linked it to an erased person.'),
-      h('h3', {}, 'Decision trace in Meko'),
+      h('h3', {}, 'Decision traces in Meko around it'),
       data.trace.length
         ? h('ul', {}, data.trace.map((t) => h('li', {}, `${t.agent}: ${t.reasoning || 'no reasoning recorded'}${t.plan.length ? ` Plan: ${t.plan.join('; ')}` : ''}`)))
-        : h('p', {}, 'No conversation turns stand behind it.'),
+        : data.unavailable.length ? '' : h('p', {}, 'No conversation turns are on record for it.'),
       ...data.unavailable.map((u) => h('p', {}, `${u}.`)),
     );
   }

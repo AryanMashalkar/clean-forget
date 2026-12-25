@@ -200,7 +200,7 @@ words only, never from record text, identifiers or ids (tested).
 `GET /items/{id}/why`, and "Why" on a print in the web app, put together for one item: the agent that wrote
 it, who was handed it (the gateway's read log, and the ids Meko's call log lists for memory searches), what it
 was made from and what was made from it, the reasoning, plan and produced memories of the conversation turns
-behind it (Meko's REST conversation trace), and what each erasure report says about why it was deleted,
+behind it or choosing it (Meko's REST conversation trace), and what each erasure report says about why it was deleted,
 shredded, kept or sent to a person. It shows stored text, so names stay tokens. Meko's call log holds no
 arguments (call contents are off by default), and a deleted conversation's trace goes with it.
 
