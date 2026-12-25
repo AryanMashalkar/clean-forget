@@ -2,8 +2,13 @@
 # Start (creating on first run) a private PostgreSQL 16 cluster on a unix socket.
 # Usage: postgres.sh [start|stop]
 set -euo pipefail
-PGBIN=${PGBIN:-/usr/lib/postgresql/16/bin}
-PGDIR=${CF_PGDIR:-/home/user/pgdata}
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+PGBIN=${PGBIN:-$(ls -d /usr/lib/postgresql/*/bin 2>/dev/null | sort -V | tail -n 1)}
+PGBIN=${PGBIN:-$(pg_config --bindir 2>/dev/null)}
+[ -x "$PGBIN/initdb" ] || { echo "PostgreSQL 16 server binaries not found: set PGBIN" >&2; exit 1; }
+# Root hands the cluster to the "postgres" account, which cannot reach into a private checkout.
+if [ "$(id -u)" = 0 ]; then DEFAULT=/var/tmp/cleanforget-pg; else DEFAULT=$ROOT/.local/pg; fi
+PGDIR=${CF_PGDIR:-$DEFAULT}
 PORT=${CF_PGPORT:-5433}
 
 # initdb refuses to run as root, so root delegates to the "postgres" account.

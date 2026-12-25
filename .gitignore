@@ -7,3 +7,5 @@
 *.db*
 __pycache__/
 .pytest_cache/
+.local/
+local.mk

@@ -1,0 +1,26 @@
+# Tests against a real Meko (built from the pinned source) and a real PostgreSQL 16.
+name: ci
+on: [push, pull_request]
+jobs:
+  test:
+    runs-on: ubuntu-24.04 # ships PostgreSQL 16 server binaries
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.13" }
+      - uses: actions/setup-go@v5
+        with: { go-version: "1.26.x", cache: false }
+      - uses: actions/setup-node@v4
+        with: { node-version: "22" }
+      - uses: actions/cache@v4
+        with:
+          path: |
+            .local/meko-src
+            .local/mekohome/.meko/models
+          key: meko-${{ runner.os }}-${{ hashFiles('scripts/meko.sh') }}
+      - run: make test
+      - run: make demo
+      - run: make bench && git diff --stat
+      - if: failure()
+        run: tail -n 100 .local/mekohome/serve.log || true

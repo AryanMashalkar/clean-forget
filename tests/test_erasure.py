@@ -9,11 +9,13 @@ from pathlib import Path
 import pytest
 
 from cleanforget import pii
+from cleanforget.config import Config
 from cleanforget.demo import identifiers
 from cleanforget.gateway import NotActive
 from cleanforget.vault import Shredded
 
-MEKO_DATA = Path(os.environ.get("MEKO_DATA_DIR", "/home/user/mekohome/.meko"))
+# Meko's data folder holds its client token at the root.
+MEKO_DATA = Path(os.environ.get("MEKO_DATA_DIR") or Config().meko_token_file.parent)
 
 
 def held(app, datapack):

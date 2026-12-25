@@ -11,16 +11,29 @@ def _env(name: str, default: str) -> str:
     return os.environ.get(name) or default
 
 
+# Where scripts/meko.sh and scripts/postgres.sh put things when nothing else is said.
+def _token_file() -> str:
+    home = _env("MEKO_HOME", str(ROOT / ".local" / "mekohome"))
+    return str(Path(home) / ".meko" / "client.token")
+
+
+def _database(name: str = "cleanforget") -> str:
+    local = "/var/tmp/cleanforget-pg" if os.getuid() == 0 else str(ROOT / ".local" / "pg")
+    return f"host={_env('CF_PGDIR', local)} port={_env('CF_PGPORT', '5433')} user=postgres dbname={name}"
+
+
+def test_database_url() -> str:
+    return _env("CF_TEST_DATABASE_URL", _database("cleanforget_test"))
+
+
 @dataclass(frozen=True)
 class Config:
     meko_url: str = field(default_factory=lambda: _env("MEKO_URL", "http://127.0.0.1:7777"))
     meko_token_file: Path = field(
-        default_factory=lambda: Path(_env("MEKO_TOKEN_FILE", "/home/user/mekohome/.meko/client.token"))
+        default_factory=lambda: Path(_env("MEKO_TOKEN_FILE", _token_file()))
     )
     database_url: str = field(
-        default_factory=lambda: _env(
-            "CF_DATABASE_URL", "host=/home/user/pgdata port=5433 user=postgres dbname=cleanforget"
-        )
+        default_factory=lambda: _env("CF_DATABASE_URL", _database())
     )
     secrets_dir: Path = field(default_factory=lambda: Path(_env("CF_SECRETS_DIR", str(ROOT / ".secrets"))))
     # Keep keyed hashes of erased identifiers, to stop them being written back.
