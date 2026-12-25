@@ -76,7 +76,7 @@ export const scenes = [
       await ctx.clock.wait(1.8);
       ctx.ui.caption('The reader’s view.', 'An agent allowed to read gets the values back: the vault turns each token into what it stands for. Meko itself does not change.');
       await ctx.lens('reader');
-      await ctx.clock.wait(2);
+      await ctx.clock.wait(3.5);
       await ctx.lens(ctx.userLens);
     },
   },
