@@ -140,7 +140,7 @@ there in the foreground mode (no login service; its models download on first sta
 clone with an empty HOME on the development machine (Linux, as root, behind a proxy). Meko's official
 installer (`curl -fsSL https://mekodata.ai/install.sh | sh`) should work too, with `MEKO_TOKEN_FILE` set to
 `~/.meko/client.token`; **not tried**, as that host was unreachable there. `.github/workflows/ci.yml` runs
-the tests, demo and benchmark; **it has not run yet** (this repository is not published).
+the tests, demo and benchmark on every push.
 
 | Variable | Default |
 | --- | --- |
