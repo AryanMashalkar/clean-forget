@@ -1,0 +1,49 @@
+# Public demo on one small machine. See DEPLOY.md. Synthetic data only.
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: cleanforget
+    volumes: [pg:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres", "-d", "cleanforget"]
+      interval: 5s
+      retries: 20
+    restart: unless-stopped
+
+  meko:
+    build: {context: ., dockerfile: deploy/meko.Dockerfile}
+    volumes: [meko:/meko, shared:/shared]
+    # The app's port: it shares this container's network. Only this machine can reach it; put TLS in front.
+    ports: ["127.0.0.1:8099:8099"]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:7777/healthz').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 10s
+      retries: 60
+    restart: unless-stopped
+
+  app:
+    build: .
+    # Meko takes its token only from the same computer, so the app runs in Meko's network.
+    network_mode: service:meko
+    depends_on:
+      meko: {condition: service_healthy}
+      postgres: {condition: service_healthy}
+    environment:
+      CF_PUBLIC: "1"
+      CF_HOST: 0.0.0.0
+      CF_PUBLIC_URL: ${CF_PUBLIC_URL:-}
+      CF_DATABASE_URL: host=postgres port=5432 user=postgres password=${POSTGRES_PASSWORD} dbname=cleanforget
+      CF_SECRETS_DIR: /app/.secrets
+      MEKO_URL: http://127.0.0.1:7777
+      MEKO_TOKEN_FILE: /meko/.meko/client.token
+      # Knowledge notes are uploaded by file path, which Meko reads: it must see the same folder.
+      TMPDIR: /shared/tmp
+      CF_LLM_URL: ${CF_LLM_URL:-}
+      CF_LLM_API_KEY: ${CF_LLM_API_KEY:-}
+      CF_LLM_MODEL: ${CF_LLM_MODEL:-}
+    volumes: [secrets:/app/.secrets, meko:/meko:ro, shared:/shared]
+    restart: unless-stopped
+
+volumes: {pg: {}, meko: {}, shared: {}, secrets: {}}

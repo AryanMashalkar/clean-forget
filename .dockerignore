@@ -1,0 +1,13 @@
+.git
+.venv
+.local
+.secrets
+.data
+.env
+local.mk
+*.token
+*.key
+**/__pycache__
+.pytest_cache
+web/node_modules
+web/dist

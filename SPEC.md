@@ -6,9 +6,8 @@ A marketing team of agents shares customer memory in Meko. When a customer asks 
 lesson, then attacks itself to try to recover the person, and issues an erasure report.
 
 ## Verified Meko facts (local open-source build, 2026-12-25; Cloud may differ)
-Probe script: /tmp/spike/p.py (MCP client at top). Source: /home/user/yugabyte/meko/src/meko (docs/api.md).
-Meko runs at http://127.0.0.1:7777/mcp, token /home/user/mekohome/.meko/client.token.
-Start: HOME=/home/user/mekohome NODE_USE_ENV_PROXY=1 NODE_EXTRA_CA_CERTS=/root/.ccr/ca-bundle.crt /home/user/yugabyte/meko/src/meko/bin/meko start
+Source and docs: src/meko in github.com/yugabyte/meko (docs/api.md), at the revision scripts/meko.sh pins.
+Meko runs at http://127.0.0.1:7777/mcp; `make setup` starts it (scripts/meko.sh).
 - After memory_delete_by_id, conversation_delete and knowledgebase_delete_document, these still hold personal data:
   * a PROMOTED memory: still returned by context_search; no MCP tool can delete it (memory_is_promoted;
     knowledgebase_delete_document says NOT_FOUND). Only REST DELETE /api/v1/promoted-memories/:id?datapack_id= removes it.

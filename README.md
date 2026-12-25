@@ -96,6 +96,11 @@ customer and check the report chain. It works without WebGL and with reduced mot
   `make serve` does not have these routes.
 - Design notes: [DESIGN.md](DESIGN.md). Frontend tests: `cd web && npm test`.
 
+## Hosting
+
+[DEPLOY.md](DEPLOY.md): Dockerfiles and compose for a small VM, with a public mode that rate-limits and stores
+only the story's own made-up notes. **Untested: the images have never been built.**
+
 ## Why a normal delete is not enough
 
 In the benchmark ([RESULTS.md](RESULTS.md)), searching for a customer by name and deleting the matches

@@ -29,6 +29,7 @@ from .db import fresh_url
 from .demo import BRAND, fake_customer, identifiers
 from .eraser import NotActive
 from .meko import MekoError
+from .public import protect
 
 DIST = ROOT / "web" / "dist"
 NOISE = re.compile(r"(Document: note-[a-z]+|ref note-[a-z]+)\s*")
@@ -235,10 +236,18 @@ class World:
         return {"probes": results}
 
 
-def create_web_app(services: App | None = None, dist: Path = DIST, code: str | None = None) -> FastAPI:
+def create_web_app(
+    services: App | None = None, dist: Path = DIST, code: str | None = None, public: bool = False
+) -> FastAPI:
     api = create_app(services)
     svc, private = api.state.services, api.state.private
     world = World(svc)
+    if public:
+        def room():
+            with svc.db.lock():
+                return world.people()
+
+        protect(api, room)  # first, so that the headers below go on its refusals too
     api.add_middleware(GZipMiddleware, minimum_size=2000)
     pairing = [code or secrets.token_urlsafe(16)]
     api.state.pairing_code = pairing[0]
@@ -288,12 +297,17 @@ def main() -> None:
     if not (DIST / "index.html").is_file():
         raise SystemExit("web/dist is missing: run `make web`, which builds it first")
     services = App(Config(database_url=fresh_url(Config().database_url, "web")))
-    app = create_web_app(services)
+    public = os.environ.get("CF_PUBLIC") == "1"
+    host = os.environ.get("CF_HOST") or "127.0.0.1"
+    if host not in ("127.0.0.1", "localhost") and not public:
+        raise SystemExit("CF_HOST opens the app to the network: set CF_PUBLIC=1 for its limits (see DEPLOY.md)")
+    app = create_web_app(services, public=public)
     port = int(os.environ.get("CF_PORT") or 8099)
-    print(f"\nClean Forget: open this once  ->  http://127.0.0.1:{port}/#pair={app.state.pairing_code}", flush=True)
+    base = os.environ.get("CF_PUBLIC_URL") or f"http://127.0.0.1:{port}"
+    print(f"\nClean Forget: open this once  ->  {base.rstrip('/')}/#pair={app.state.pairing_code}", flush=True)
     print(f"Another browser or a second visit asks for the API token: "
           f"od -An -tx1 {services.config.secrets_dir / 'api.token'} | tr -d ' \\n'\n", flush=True)
-    uvicorn.run(app, host="127.0.0.1", port=port, log_level="warning")
+    uvicorn.run(app, host=host, port=port, log_level="warning")
 
 
 if __name__ == "__main__":

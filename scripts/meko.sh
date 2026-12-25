@@ -40,9 +40,7 @@ if [ -z "$BIN" ]; then
   fi
 fi
 
-# Behind a proxy with its own CA, Node needs telling (the context engine downloads its models once).
-CA=${NODE_EXTRA_CA_CERTS:-/root/.ccr/ca-bundle.crt}
-if [ -f "$CA" ]; then export NODE_EXTRA_CA_CERTS="$CA"; fi
+# Behind a proxy with its own CA, set NODE_EXTRA_CA_CERTS (the context engine downloads its models once).
 if [ -n "${HTTPS_PROXY:-}" ]; then export NODE_USE_ENV_PROXY=1; fi
 
 mkdir -p "$MEKO_HOME_DIR"
